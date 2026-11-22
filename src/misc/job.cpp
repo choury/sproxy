@@ -1,6 +1,7 @@
 #include "job.h"
 #include "common/common.h"
 #include <assert.h>
+#include <time.h>
 
 #include <list>
 
@@ -13,10 +14,16 @@ struct job{
     std::function<void()> func;
     uint32_t flags;
     uint64_t delay_ms;
-    uint32_t last_done_ms;
+    uint64_t last_done_ms;
     job* pre;
     job* next;
 };
+
+static uint64_t job_now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000ull + ts.tv_nsec / 1000000;
+}
 
 job root = {"root", [](){}, 0, 0, 0, nullptr, nullptr};
 
@@ -62,13 +69,13 @@ uint32_t JobPending(Job& job) {
         return UINT32_MAX;
     }
     uint64_t next_do = job->delay_ms + job->last_done_ms;
-    uint32_t now = getmtime();
-    return  next_do > now ? next_do - now : 1;
+    uint64_t now = job_now_ms();
+    return  next_do > now ? (uint32_t)(next_do - now) : 1;
 }
 
 
 Job addjob_with_name(std::function<void()> func, const char *func_name, uint32_t interval_ms, uint32_t flags) {
-    auto now = getmtime();
+    auto now = job_now_ms();
     job* j = new job{
             func_name,
             std::move(func),
@@ -95,7 +102,7 @@ Job updatejob_with_name(Job job, std::function<void()> func, const char *func_na
     LOGD(DJOB, "update a Job %p %s by %d\n", job.get(), func_name, interval_ms);
     job->func = std::move(func);
     job->delay_ms = interval_ms;
-    job->last_done_ms = getmtime();
+    job->last_done_ms = job_now_ms();
     job->func_name = func_name;
     remove_job(job.get());
     insert_job(job.get());
@@ -104,11 +111,11 @@ Job updatejob_with_name(Job job, std::function<void()> func, const char *func_na
 
 
 uint32_t do_delayjob(){
-    uint32_t now = getmtime();
+    uint64_t now = job_now_ms();
     std::list<job*> jobs_todo;
     job* j = root.next;
     while(j) {
-        uint32_t diff = now - j->last_done_ms;
+        uint64_t diff = now - j->last_done_ms;
         assert((j->flags & JOB_DESTROIED) == 0);
         if(diff < j->delay_ms){
             break;
@@ -142,22 +149,22 @@ uint32_t do_delayjob(){
 #else
     uint32_t min_interval = 60000; //1min
 #endif
-    now = getmtime();
+    now = job_now_ms();
     if(root.next){
         job* j = root.next;
         uint64_t next_do = j->delay_ms + j->last_done_ms;
-        min_interval = next_do > now ? next_do-now : 0;
+        min_interval = next_do > now ? (uint32_t)(next_do-now) : 0;
     }
     return min_interval;
 }
 
 void dump_job(Dumper dp, void* param){
     dp(param, "Job queue:\n");
-    uint32_t now = getmtime();
+    uint64_t now = job_now_ms();
     job* j = root.next;
     while(j) {
-        uint32_t left = j->delay_ms + j->last_done_ms - now;
-        dp(param, "  %p %s: %d/%d\n", j, j->func_name, left, (int)j->delay_ms);
+        int64_t left = (int64_t)(j->delay_ms + j->last_done_ms) - (int64_t)now;
+        dp(param, "  %p %s: %lld/%d\n", j, j->func_name, (long long)left, (int)j->delay_ms);
         j = j->next;
     }
 }
