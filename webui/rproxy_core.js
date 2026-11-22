@@ -373,24 +373,25 @@
       baseUrl = rewritten.baseUrl;
       return rewritten.tag;
     });
-    out = out.replace(/\bstyle\s*=\s*(['"])([^'"]*)\1/gi,
-      (match, quote, value) => {
+    //属性名锚定在空白边界：\b会匹配data-action/data-src等连字符属性的后缀导致误改写
+    out = out.replace(/(^|\s)(style)\s*=\s*(['"])([^'"]*)\3/gi,
+      (match, pre, attr, quote, value) => {
         const rewritten = scope.RProxy.rewriteCss(value, ctx, baseUrl);
-        return 'style=' + quote + rewritten + quote;
+        return pre + attr + '=' + quote + rewritten + quote;
       });
-    out = out.replace(/\bping\s*=\s*(['"])([^'"]*)\1/gi,
-      (match, quote, value) => {
+    out = out.replace(/(^|\s)(ping)\s*=\s*(['"])([^'"]*)\3/gi,
+      (match, pre, attr, quote, value) => {
         const rewritten = scope.RProxy.rewritePing(value, ctx, baseUrl);
-        return 'ping=' + quote + rewritten + quote;
+        return pre + attr + '=' + quote + rewritten + quote;
       });
-    out = out.replace(/\b(href|src|action|poster)\s*=\s*(['"])([^'"]+)\2/gi,
-      (match, attr, quote, url) => {
+    out = out.replace(/(^|\s)((?:xlink:)?(?:href|src|action|poster))\s*=\s*(['"])([^'"]+)\3/gi,
+      (match, pre, attr, quote, url) => {
         const rewritten = scope.RProxy.rewriteUrl(url, ctx, baseUrl);
-        return attr + '=' + quote + rewritten + quote;
+        return pre + attr + '=' + quote + rewritten + quote;
       });
-    out = out.replace(/\bsrcset\s*=\s*(['"])([^'"]+)\1/gi,
-      (match, quote, value) => {
-        return 'srcset=' + quote + scope.RProxy.rewriteSrcset(value, ctx, baseUrl) + quote;
+    out = out.replace(/(^|\s)(srcset)\s*=\s*(['"])([^'"]+)\3/gi,
+      (match, pre, attr, quote, value) => {
+        return pre + attr + '=' + quote + scope.RProxy.rewriteSrcset(value, ctx, baseUrl) + quote;
       });
     out = out.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi,
       (match, css) => {
