@@ -52,11 +52,11 @@ void Doh::DnsCB(std::shared_ptr<void> id_, const char *buff, size_t size) {
     auto res = HttpResHeader::create(S200, sizeof(S200), id);
     res->set("Content-Type", "application/dns-message")
        ->set("Date", gmt);
-    //HTTPS RR(type 65)应答：对将被MITM的域名剥离ech参数，迫使客户端回退sni
+    //HTTPS RR(type 65)应答：剥离ech参数迫使客户端回退明文SNI，条件见shouldStripEch
     char domain[DOMAINLIMIT];
     uint16_t qtype = 0;
     if(get_dns_question(buff, size, domain, sizeof(domain), &qtype) == 0 &&
-       qtype == ns_t_https && shouldNegotiate(domain, 443))
+       qtype == ns_t_https && shouldStripEch(domain, 443))
     {
         std::string rewritten(size, 0);
         memcpy(rewritten.data(), buff, size);

@@ -320,13 +320,13 @@ void FDns::RawCb(std::shared_ptr<void> param, const char* data, size_t size) {
         dnshdr->id = htons(que->id);
         size_t newlen = size;
         if(que->type == ns_t_https){
-            //HTTPS RR应答改写：对将被MITM的域名剥离ech参数(客户端不发ECH，
-            //MITM握手才能成功)；fakeip启用时把hint改写为假IP，与A/AAAA行为
-            //对齐，防止HTTPS-RR感知的客户端直连hint真实IP绕过fakeip
+            //HTTPS RR应答改写：剥离ech参数的条件见shouldStripEch；fakeip启用时
+            //把hint改写为假IP，与A/AAAA行为对齐，防止HTTPS-RR感知的客户端直连
+            //hint真实IP绕过fakeip
             unsigned flags = 0;
             in_addr fake4{};
             in6_addr fake6{};
-            if(shouldNegotiate(que->domain, HTTPSPORT)){
+            if(shouldStripEch(que->domain, HTTPSPORT)){
                 flags |= HTTPS_RR_STRIP_ECH;
             }
             if(!opt.disable_fakeip){

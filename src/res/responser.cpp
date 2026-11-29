@@ -59,6 +59,17 @@ bool shouldNegotiate(std::shared_ptr<const HttpReqHeader> req, Requester* src){
     return false;
 }
 
+//剥离ech迫使客户端回退明文SNI：MITM握手依赖明文SNI；proxy/forward的流量
+//入隧道后ECH无隐私收益，而其路由依赖嗅探SNI恢复域名（无fakeip时CONNECT
+//只带IP），ECH使嗅探结果不可信
+bool shouldStripEch(const std::string& hostname, uint16_t port) {
+    strategy stra = getstrategy(hostname.c_str(), port);
+    if(stra.s == Strategy::proxy || stra.s == Strategy::forward) {
+        return true;
+    }
+    return shouldNegotiate(hostname, port, &stra);
+}
+
 static CheckResult check_header(std::shared_ptr<const HttpReqHeader> req, const char* src_host){
     if (!checkauth(src_host, req)){
         return CheckResult::AuthFailed;
