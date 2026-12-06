@@ -15,7 +15,7 @@ p256 = "0.13"
 p384 = "0.13"
 pkcs1 = { version = "0.7", features = ["pem"] }
 pkcs8 = { version = "0.10", features = ["pem"] }
-rsa = "0.9"
+rsa = "0.10"
 sec1 = { version = "0.7", features = ["pem"] }
 parking_lot = "0.12.3"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
