@@ -121,11 +121,11 @@ fn write_file(path: Option<&str>, data: &[u8], mode: Option<u32>) -> Result<(), 
 fn normalize_key_to_pkcs8(pem_str: &str) -> Result<String, String> {
     if pem_str.contains("-----BEGIN RSA PRIVATE KEY-----") {
         use pkcs1::DecodeRsaPrivateKey;
-        use pkcs8::EncodePrivateKey;
-        let key = rsa::RsaPrivateKey::from_pkcs1_pem(pem_str)
+        use pkcs8_011::EncodePrivateKey;
+        let key = rsa::PrivateKey::from_pkcs1_pem(pem_str)
             .map_err(|e| format!("Failed to parse RSA (PKCS#1) key: {}", e))?;
         let pkcs8_pem = key
-            .to_pkcs8_pem(pkcs8::LineEnding::LF)
+            .to_pkcs8_pem(pkcs8_011::LineEnding::LF)
             .map_err(|e| format!("Failed to convert RSA key to PKCS#8: {}", e))?;
         Ok(pkcs8_pem.to_string())
     } else if pem_str.contains("-----BEGIN EC PRIVATE KEY-----") {
