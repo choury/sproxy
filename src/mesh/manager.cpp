@@ -208,6 +208,15 @@ MeshManager::MeshManager() {
         snprintf(addr, sizeof(addr), "%s://%s:%u", scheme, opt.mesh_name, info.port);
         self_addrs.emplace_back(addr);
     }
+    seed_peers();
+    probe_ms = env_interval("SPROXY_MESH_PROBE_INTERVAL", MESH_DEFAULT_MS);
+    sync_ms = env_interval("SPROXY_MESH_SYNC_INTERVAL", MESH_SYNC_DEFAULT_MS);
+    //首轮 0.5~1.5s 随机延迟快速收敛；job 不会自动重复，两个 round 末尾各自 UpdateJob 自续
+    probe_job = AddJob([this]{ probe_round(); }, MESH_FIRST_DELAY_MS / 2 + rng() % MESH_FIRST_DELAY_MS, 0);
+    sync_job = AddJob([this]{ sync_round(); }, MESH_FIRST_DELAY_MS / 2 + rng() % MESH_FIRST_DELAY_MS, 0);
+}
+
+void MeshManager::seed_peers() {
     for(struct arg_list* p = opt.mesh_peers; p; p = p->next) {
         Addr dest{};
         if(!mesh_parse_addr(p->arg, &dest)) {
@@ -228,11 +237,6 @@ MeshManager::MeshManager() {
         endpoint->addr = dest;
         entry->endpoints.emplace(addr, std::move(endpoint)); //同节点多种子并存
     }
-    probe_ms = env_interval("SPROXY_MESH_PROBE_INTERVAL", MESH_DEFAULT_MS);
-    sync_ms = env_interval("SPROXY_MESH_SYNC_INTERVAL", MESH_SYNC_DEFAULT_MS);
-    //首轮 0.5~1.5s 随机延迟快速收敛；job 不会自动重复，两个 round 末尾各自 UpdateJob 自续
-    probe_job = AddJob([this]{ probe_round(); }, MESH_FIRST_DELAY_MS / 2 + rng() % MESH_FIRST_DELAY_MS, 0);
-    sync_job = AddJob([this]{ sync_round(); }, MESH_FIRST_DELAY_MS / 2 + rng() % MESH_FIRST_DELAY_MS, 0);
 }
 
 void MeshManager::probe_path(const std::shared_ptr<MeshEndpoint>& endpoint,
@@ -327,6 +331,9 @@ void MeshManager::probe_round() {
             continue;
         }
         ++it;
+    }
+    if(table.empty()) {
+        seed_peers();
     }
     for(auto& [_, entry] : table) {
         for(auto& [addr, endpoint] : entry->endpoints) {

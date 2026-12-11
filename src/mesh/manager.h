@@ -42,6 +42,7 @@ class MeshManager {
     std::map<uint64_t, SyncStatus> sync_reqs; //POST /mesh/nodes 收包中
 
     MeshManager();
+    void seed_peers();
     void probe_round();
     void probe_path(const std::shared_ptr<MeshEndpoint>& endpoint, const std::shared_ptr<MeshPath>& lp);
     static void dns_cb(const Host_Result& result);
