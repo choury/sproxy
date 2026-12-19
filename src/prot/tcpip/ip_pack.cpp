@@ -788,6 +788,7 @@ uint8_t Tcp::getwindowscale() const{
 void Tcp::getsack(SackPtr& sack) const {
     sack.reset();
     Sack* head = nullptr;
+    Sack** tail = &head;
     tcp_opt* opt = (tcp_opt *)tcpopt;
     size_t len = tcpoptlen;
 
@@ -799,26 +800,26 @@ void Tcp::getsack(SackPtr& sack) const {
             opt = (tcp_opt*)((char *)opt+1);
             continue;
         }
-        if (opt->kind == TCPOPT_SACK) {
-            uint32_t* sack_array = (uint32_t*)opt->data;
-            for(int i = 0; i < (opt->length-2)/8; i++){
+        if (len < 2 || opt->length < 2 || opt->length > len) {
+            break;
+        }
+        if (opt->kind == TCPOPT_SACK && (opt->length - 2) % 8 == 0) {
+            int blocks = (opt->length - 2) / 8;
+            for(int i = 0; i < blocks; i++){
                 Sack* ns = (struct Sack*)malloc(sizeof(struct Sack));
                 if (ns == nullptr) {
                     sack_release(head);
                     return;
                 }
-                ns->left = ntohl(sack_array[i * 2]);
-                ns->right = ntohl(sack_array[i * 2 + 1]);
+                uint32_t raw_left = 0;
+                uint32_t raw_right = 0;
+                memcpy(&raw_left, opt->data + i * 8, sizeof(uint32_t));
+                memcpy(&raw_right, opt->data + i * 8 + 4, sizeof(uint32_t));
+                ns->left = ntohl(raw_left);
+                ns->right = ntohl(raw_right);
                 ns->next = nullptr;
-                auto s = &head;
-                while(*s) {
-                    if((*s)->left >= ns->left) {
-                        break;
-                    }
-                    s = &(*s)->next;
-                }
-                ns->next = *s;
-                *s = ns;
+                *tail = ns;
+                tail = &ns->next;
             }
         }
         len -= opt->length;

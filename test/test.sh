@@ -1390,6 +1390,7 @@ run_test $buildpath/prot/dns/ech_test
 run_test $buildpath/prot/http2/hpack_test
 run_test $buildpath/prot/http3/qpack_test
 run_test $buildpath/prot/quic/quic_frame_test
+run_test $buildpath/prot/tcpip/tcp_test
 run_test $buildpath/misc/trie_test
 run_test $buildpath/misc/buffer_test
 run_test $buildpath/mesh/route_test

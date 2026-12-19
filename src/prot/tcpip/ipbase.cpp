@@ -45,7 +45,11 @@ void UpdateTcpMss(const std::shared_ptr<IpStatus>& status, uint16_t mss) {
         return;
     }
     auto tstatus = std::static_pointer_cast<TcpStatus>(status);
-    if(mss == 0 || mss >= tstatus->mss) {
+    if(mss == 0) {
+        return;
+    }
+    mss = std::max(mss, TCP_MIN_MSS);
+    if(mss >= tstatus->mss) {
         return;
     }
     LOGD(DVPN, "tcp mss update %u -> %u\n", tstatus->mss, mss);

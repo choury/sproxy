@@ -36,13 +36,17 @@ void consumeData(std::shared_ptr<TcpStatus> status);
 
 struct tcp_sent{
     std::shared_ptr<Ip> pac;
-    uint32_t first_sent;
-    uint32_t last_sent;
+    uint32_t first_sent = 0;
+    bool     retransmitted = false;
     Buffer   bb;
 };
 
-#define RTO_MAX         ((uint32_t)1000)  // 1s
-#define RTO_FACTOR_MAX  ((uint32_t)30)
+#define TCP_MIN_MSS     ((uint16_t)64)
+#define TCP_MAX_CWND    (1u << 30)
+#define RTO_INIT        ((uint32_t)1000)  // 1s (RFC 6298 initial RTO)
+#define RTO_MIN         ((uint32_t)200)   // 200ms
+#define RTO_MAX         ((uint32_t)60000) // 60s
+#define RTO_FACTOR_MAX  ((uint32_t)12)
 
 //Tcp 不需要aged_job，原因是本机的tcp（Host）连接总会被销毁的，
 //即使是代理请求，末端的tcp连接也会销毁的，就会发送信号过来，
@@ -55,23 +59,25 @@ struct TcpStatus: public IpStatus{
 #define TCP_LOCALIP       0x800
 #define TCP_ACK_ONLY      0x1000
     uint8_t    state  = TCP_LISTEN;
-    uint8_t    recv_wscale;
-    uint8_t    send_wscale;
+    uint8_t    recv_wscale = 0;
+    uint8_t    send_wscale = 0;
     uint8_t    ts_enable = 0;
-    uint16_t   window;
+    uint16_t   window = 0;
     uint16_t   mss = TCP_MSS;
-    uint32_t   sent_seq; //下一个发送的报文的序列号，意思是上一个发送的序列号是sent_seq-1
-    uint32_t   sent_ack;
-    uint32_t   recv_ack;
-    uint32_t   want_seq; //收到的对方 seq+1，可以直接当作ack
+    uint32_t   sent_seq = 0; //下一个发送的报文的序列号，意思是上一个发送的序列号是sent_seq-1
+    uint32_t   sent_ack = 0;
+    uint32_t   recv_ack = 0;
+    uint32_t   want_seq = 0; //收到的对方 seq+1，可以直接当作ack
     uint32_t   ts_recent = 0;
     uint64_t   options = 0;
     uint32_t   srtt = 0;
     uint32_t   rttval = 0;
-    uint32_t   rto = RTO_MAX;
+    uint32_t   rto = RTO_INIT;
     uint32_t   rto_factor = 1;
     uint32_t   cwnd = 0;
     uint32_t   ssthresh = 0;
+    uint32_t   recovery_seq = 0;
+    uint32_t   retrans_high = 0;
     bool       in_fast_recovery = false;
     uint32_t   dupack = 0;
     CBuffer    rbuf;
@@ -86,6 +92,7 @@ struct TcpStatus: public IpStatus{
     uint32_t   fast_retransmits = 0;
     Job        ack_job = nullptr;
     Job        rto_job = nullptr;
+    Job        retrans_job = nullptr;
     Job        pull_job = nullptr;
     Job        keepalive_job = nullptr;
 

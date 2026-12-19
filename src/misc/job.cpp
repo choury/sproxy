@@ -19,11 +19,18 @@ struct job{
     job* next;
 };
 
+#ifdef SPROXY_FAKE_CLOCK
+extern "C" uint64_t sproxy_fake_now_ms();
+static uint64_t job_now_ms() {
+    return sproxy_fake_now_ms();
+}
+#else
 static uint64_t job_now_ms() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000ull + ts.tv_nsec / 1000000;
 }
+#endif
 
 job root = {"root", [](){}, 0, 0, 0, nullptr, nullptr};
 
