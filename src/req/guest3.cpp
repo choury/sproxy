@@ -49,17 +49,6 @@ void Guest3::init() {
         }
         return len;
     })->onWrite([this](uint64_t id){
-        if(id == 0){
-            for(auto& i : statusmap){
-                if(i.second.flags & (HTTP_RES_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
-                    continue;
-                }
-                if(this->rwer->cap(i.first) > HTTP3_DATA_HEADER_MAX){
-                    i.second.rw->pull(i.first);
-                }
-            }
-            return;
-        }
         if(statusmap.count(id) == 0){
             LOGD(DHTTP3, "<guest3> pull unknown stream: %" PRIu64 "\n", id);
             return;
