@@ -511,8 +511,8 @@ void getcgi(std::shared_ptr<HttpReqHeader> req, const char* filename, std::share
     if(cgimap.count(filename)) {
         return cgimap[filename]->request(req, rw);
     }
-    int svs[2] = {0, 0};
-    int cvs[2] = {0, 0};
+    int svs[2] = {-1, -1};
+    int cvs[2] = {-1, -1};
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, svs)) {  // 创建管道
         LOGE("[CGI] %s create server socketpair failed: %s\n", filename, strerror(errno));
         goto err;
@@ -523,11 +523,11 @@ void getcgi(std::shared_ptr<HttpReqHeader> req, const char* filename, std::share
     }
     return (new Cgi(filename, svs, cvs))->request(req, rw);
 err:
-    if(svs[0]){
+    if(svs[0] >= 0){
         close(svs[0]);
         close(svs[1]);
     }
-    if(cvs[0]){
+    if(cvs[0] >= 0){
         close(cvs[0]);
         close(cvs[1]);
     }
