@@ -42,7 +42,7 @@ Proxy3::Proxy3(std::shared_ptr<RWer> rwer){
         if(!status.req){
             return;
         }
-        if(status.flags & (HTTP_RES_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
+        if(status.flags & (HTTP_REQ_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
             return;
         }
         if(this->rwer->cap(id) > HTTP3_DATA_HEADER_MAX){
