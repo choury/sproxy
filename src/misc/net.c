@@ -15,7 +15,7 @@
 #include <sys/ioctl.h>
 #include <sys/un.h>
 
-#if defined(MSG_ERRQUEUE)
+#if defined(MSG_ERRQUEUE) && defined(SO_DOMAIN)
 #include <linux/errqueue.h>
 #endif
 
@@ -29,20 +29,26 @@ int Checksocket(int fd, const char *msg){
     }else if(error){
         LOGE("%s:sock error [%d]: %s\n", msg, fd, strerror(error));
     }
-#if defined(MSG_ERRQUEUE)
+#if defined(MSG_ERRQUEUE) && defined(SO_DOMAIN)
     //开启IP_RECVERR/IPV6_RECVERR后，ICMP错误会进入socket错误队列，getsockopt(SO_ERROR)只消费sk_err；
-    //错误队列不排空的话epoll会持续上报EPOLLERR，事件循环空转。TCP/netlink等无错误队列的fd此处只会得到EAGAIN
-    char buf[1];
-    char control[CMSG_SPACE(sizeof(struct sock_extended_err))];
-    struct iovec iov = {buf, sizeof(buf)};
-    struct msghdr msg_hdr;
-    do {
-        memset(&msg_hdr, 0, sizeof(msg_hdr));
-        msg_hdr.msg_iov = &iov;
-        msg_hdr.msg_iovlen = 1;
-        msg_hdr.msg_control = control;
-        msg_hdr.msg_controllen = sizeof(control);
-    } while (recvmsg(fd, &msg_hdr, MSG_ERRQUEUE) >= 0);
+    //错误队列不排空的话epoll会持续上报EPOLLERR，事件循环空转。
+    //仅对AF_INET/AF_INET6执行：AF_UNIX不识别MSG_ERRQUEUE，会退化为普通读并在EOF返回0造成死循环
+    int domain = 0;
+    socklen_t dlen = sizeof(domain);
+    if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen) == 0 &&
+        (domain == AF_INET || domain == AF_INET6)) {
+        char buf[1];
+        char control[CMSG_SPACE(sizeof(struct sock_extended_err))];
+        struct iovec iov = {buf, sizeof(buf)};
+        struct msghdr msg_hdr;
+        do {
+            memset(&msg_hdr, 0, sizeof(msg_hdr));
+            msg_hdr.msg_iov = &iov;
+            msg_hdr.msg_iovlen = 1;
+            msg_hdr.msg_control = control;
+            msg_hdr.msg_controllen = sizeof(control);
+        } while (recvmsg(fd, &msg_hdr, MSG_ERRQUEUE) >= 0);
+    }
 #endif
     return error;
 }
