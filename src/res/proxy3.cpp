@@ -45,8 +45,7 @@ Proxy3::Proxy3(std::shared_ptr<RWer> rwer){
         if(status.flags & (HTTP_RES_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
             return;
         }
-        if(this->rwer->cap(id) > 64){
-            // reserve 64 bytes for http stream header
+        if(this->rwer->cap(id) > HTTP3_DATA_HEADER_MAX){
             status.rw->Unblock(id);
         }
     })->onError([this](int ret, int code){
@@ -150,6 +149,56 @@ uint64_t Proxy3::CreateBiStream() {
     return std::dynamic_pointer_cast<QuicBase>(rwer)->createBiStream();
 }
 
+size_t Proxy3::RecvStream(Buffer&& bb) {
+    HOOK_BPF(this, statusmap, bb);
+    ReqStatus& status = statusmap.at(bb.id);
+    assert((status.flags & HTTP_REQ_COMPLETED) == 0);
+    if(bb.len == 0){
+        status.flags |= HTTP_REQ_COMPLETED;
+        LOGD(DHTTP3, "<proxy3> recv data [%" PRIu64 "]: EOF\n", bb.id);
+        SendData({nullptr, bb.id});
+        return 0;
+    }
+    ssize_t cap = this->rwer->cap(bb.id) - HTTP3_DATA_HEADER_MAX;
+    if(cap <= 0){
+        LOGD(DHTTP3, "[%" PRIu64 "]: <proxy3> (%" PRIu64 ") the quic write window is full (%s)\n",
+             status.req->request_id, bb.id, status.req->geturl().c_str());
+        return 0;
+    }
+    auto len = std::min(bb.len, (size_t)cap);
+    bb.truncate(len);
+    LOGD(DHTTP3, "<proxy3> recv data [%" PRIu64 "]: %zu\n", bb.id, len);
+    PushData(std::move(bb));
+    return len;
+}
+
+size_t Proxy3::RecvPacket(Buffer&& bb) {
+    HOOK_BPF(this, statusmap, bb);
+    ReqStatus& status = statusmap.at(bb.id);
+    assert((status.flags & HTTP_REQ_COMPLETED) == 0);
+    if(bb.len == 0){
+        status.flags |= HTTP_REQ_COMPLETED;
+        LOGD(DHTTP3, "<proxy3> recv packet [%" PRIu64 "]: EOF\n", bb.id);
+        SendData({nullptr, bb.id});
+        return 0;
+    }
+    auto len = bb.len;
+    if(http3_flag & HTTP3_FLAG_H3_DATAGRAM) {
+        LOGD(DHTTP3, "<proxy3> recv datagram [%" PRIu64 "]: %zu\n", bb.id, len);
+        PushDatagram(std::move(bb));
+        return len;
+    }
+    ssize_t cap = this->rwer->cap(bb.id) - HTTP3_DATA_HEADER_MAX;
+    if(cap < (ssize_t)len){
+        LOGD(DHTTP3, "[%" PRIu64 "]: <proxy3> (%" PRIu64 ") the quic write window is full (%s)\n",
+             status.req->request_id, bb.id, status.req->geturl().c_str());
+        return 0;
+    }
+    LOGD(DHTTP3, "<proxy3> recv packet [%" PRIu64 "]: %zu\n", bb.id, len);
+    PushData(std::move(bb));
+    return len;
+}
+
 void Proxy3::request(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer> rw) {
     uint64_t id = maxDataId = std::dynamic_pointer_cast<QuicBase>(rwer)->createBiStream();
     assert((http3_flag & HTTP3_FLAG_GOAWAYED) == 0);
@@ -176,27 +225,7 @@ void Proxy3::request(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer
     c.variable_encode(HTTP3_STREAM_HEADERS);
     c.variable_encode(len);
     SendData({std::move(buff), pre + len, id});
-    status.cb = IRWerCallback::create()->onRead([this, id](Buffer&& bb) -> size_t {
-        HOOK_BPF(this, statusmap, id, bb);
-        ReqStatus& status = statusmap.at(id);
-        bb.id = id;
-        auto len = bb.len;
-        assert((status.flags & HTTP_REQ_COMPLETED) == 0);
-        if((http3_flag & HTTP3_FLAG_H3_DATAGRAM) && std::dynamic_pointer_cast<PMemRWer>(status.rw)) {
-            LOGD(DHTTP3, "<proxy3> recv datagram [%" PRIu64 "]: %zu\n", bb.id, len);
-            PushDatagram(std::move(bb));
-            return len;
-        }
-        if(bb.len == 0){
-            status.flags |= HTTP_REQ_COMPLETED;
-            LOGD(DHTTP3, "<proxy3> recv data [%" PRIu64 "]: EOF\n", bb.id);
-            SendData({nullptr, bb.id});
-        }else{
-            LOGD(DHTTP3, "<proxy3> recv data [%" PRIu64 "]: %zu\n", bb.id, len);
-            PushData(std::move(bb));
-        }
-        return len;
-    })->onWrite([this, id](uint64_t){
+    status.cb = IRWerCallback::create()->onWrite([this, id](uint64_t){
         rwer->Unblock(id);
     })->onError([this, id](int ret, int code){
         ReqStatus& status = statusmap.at(id);
@@ -206,6 +235,17 @@ void Proxy3::request(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer
         status.cleanJob = AddJob(([this, id]{Clean(id, HTTP3_ERR_CONNECT_ERROR);}), 0, 0);
         return;
     });
+    if(dynamic_cast<PMemRWer*>(rw.get()) != nullptr) {
+        status.cb->onRead([this, id](Buffer&& bb) -> size_t {
+            bb.id = id;
+            return RecvPacket(std::move(bb));
+        });
+    } else {
+        status.cb->onRead([this, id](Buffer&& bb) -> size_t {
+            bb.id = id;
+            return RecvStream(std::move(bb));
+        });
+    }
     status.rw->SetCallback(status.cb);
     idle_timeout.reset();
 }

@@ -39,6 +39,8 @@ protected:
 
     void RstProc(uint64_t id, uint32_t errcode);
     void Clean(uint64_t id, uint32_t errcode);
+    size_t RecvStream(Buffer&& bb);
+    size_t RecvPacket(Buffer&& bb);
     virtual void setIdle(uint32_t ms);
 public:
     explicit Proxy3(std::shared_ptr<RWer> rwer);

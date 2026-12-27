@@ -63,6 +63,12 @@ public:
     uint64_t loss_time = UINT64_MAX;
     std::list <quic_frame>     pend_frames;
     std::list <quic_packet_pn> sent_packets;
+    size_t   pend_bytes = 0;
+    size_t   sent_bytes = 0;
+
+    [[nodiscard]] size_t pending_bytes() const {
+        return pend_bytes + sent_bytes;
+    }
 
     size_t sendPacket(size_t window, size_t delivered_bytes, size_t& packets_sent);
     void PendAck();

@@ -46,7 +46,11 @@ uint64_t parse_maps() {
 }
 #endif
 
-HookManager::HookManager() {
+void HookManager::ensureSymbolsLoaded() {
+    if (symbols_loaded) {
+        return;
+    }
+    symbols_loaded = true;
 #if defined(__linux__) && defined(HAVE_LIBELF)
     // 初始化ELF库
     if (elf_version(EV_CURRENT) == EV_NONE) {

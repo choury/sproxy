@@ -47,7 +47,8 @@ protected:
 
     void init();
     void connected();
-    size_t Recv(Buffer&& bb);
+    size_t RecvStream(Buffer&& bb);
+    size_t RecvPacket(Buffer&& bb);
     virtual std::shared_ptr<IMemRWerCallback> response(uint64_t id) override;
     void RstProc(uint64_t id, uint32_t errcode);
     void Clean(uint64_t id, uint32_t errcode);

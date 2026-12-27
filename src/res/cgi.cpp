@@ -12,12 +12,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <errno.h>
 #include <assert.h>
 #include <sys/uio.h>
 #include <poll.h>
+#include <time.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#include <limits.h>
+#else
+extern char** environ;
+#endif
 
 
 using std::string;
@@ -123,43 +135,151 @@ size_t PackCgiRes(std::shared_ptr<const HttpResHeader> res, void *data, size_t l
     return p - (char*)data;
 }
 
+constexpr int kCgiServerFd = 3;
+constexpr int kCgiCliFd = 4;
+
+static char** get_environ() {
+#if defined(__APPLE__)
+    char*** ep = _NSGetEnviron();
+    return ep != nullptr ? *ep : nullptr;
+#else
+    return environ;
+#endif
+}
+
+static void close_fds_from(int min_fd) {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(__NR_close_range)
+    if (syscall(__NR_close_range, static_cast<unsigned int>(min_fd), ~0U, 0U) == 0) {
+        return;
+    }
+#endif
+    struct rlimit limits{};
+    int max_fd = 65536;
+    if (getrlimit(RLIMIT_NOFILE, &limits) == 0 && limits.rlim_cur != RLIM_INFINITY) {
+        max_fd = MIN(limits.rlim_cur, 65536);
+    }
+    for (int fd = min_fd; fd < max_fd; ++fd) {
+        close(fd);
+    }
+}
+
+[[noreturn]] void run_cgi_runner(int argc, char** argv) {
+    if (argc < 4 || argv[2][0] == '\0') {
+        LOGE("[CGI] runner invalid arguments\n");
+        _exit(1);
+    }
+
+    // change_process_name() 会清空 argv 内存，先拷贝需要跨生命周期保存的字符串
+    std::string so_path = argv[2];
+    uint64_t debug_mask = strtoull(argv[3], nullptr, 16);
+    const char* daemon_env = getenv("SPROXY_DAEMON_MODE");
+    opt.daemon_mode = (daemon_env != nullptr && atoi(daemon_env) != 0);
+
+    for (int i = 0; debug[i].name != nullptr && i < 64; ++i) {
+        debug[i].enabled = ((debug_mask & (1ULL << i)) != 0);
+    }
+
+#ifndef __ANDROID__
+    if (opt.daemon_mode) {
+        openlog("sproxy", LOG_PID | LOG_PERROR, LOG_LOCAL0);
+    }
+#endif
+    srandom(static_cast<unsigned int>(time(nullptr)));
+    setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+
+    int sndbuf = BUF_LEN * 2;
+    if (setsockopt(kCgiServerFd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
+        LOGE("set sndbuf:%s\n", strerror(errno));
+    }
+
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    sigprocmask(SIG_SETMASK, &empty_mask, nullptr);
+    signal(SIGPIPE, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGUSR1, SIG_IGN);
+
+    void* handle = dlopen(so_path.c_str(), RTLD_NOW);
+    if (handle == nullptr) {
+        LOGE("[CGI] %s dlopen failed: %s\n", so_path.c_str(), dlerror());
+        _exit(-CGI_RETURN_DLOPEN_FAILED);
+    }
+    LOGD(DFILE, "<cgi> dlopen: %s\n", so_path.c_str());
+
+    cgifunc* func = reinterpret_cast<cgifunc*>(dlsym(handle, "cgimain"));
+    if (func == nullptr) {
+        LOGE("[CGI] %s dlsym failed: %s\n", so_path.c_str(), dlerror());
+        _exit(-CGI_RETURN_DLSYM_FAILED);
+    }
+
+    std::string proc_name = basename(so_path.c_str());
+    change_process_name(proc_name.c_str());
+    LOGD(DFILE, "<cgi> [%s] jump to cgi main\n", proc_name.c_str());
+    _exit(func(kCgiServerFd, kCgiCliFd, proc_name.c_str()));
+}
+
 Cgi::Cgi(const char* fname, int svs[2], int cvs[2]) {
     snprintf(filename, sizeof(filename), "%s", fname);
     new Cli(cvs[0], nullptr); //cvs[0] 由cli管理，不需要close
-    pid = fork();
-    if (pid == 0) { // 子进程
-        void *handle = dlopen(fname, RTLD_NOW);
-        if(handle == nullptr) {
-            LOGE("[CGI] %s dlopen failed: %s\n", fname, dlerror());
-            _exit(-CGI_RETURN_DLOPEN_FAILED);
-        }
-        LOGD(DFILE, "<cgi> dlopen: %s\n", fname);
-        cgifunc* func=(cgifunc *)dlsym(handle,"cgimain");
-        if(func == nullptr) {
-            LOGE("[CGI] %s dlsym failed: %s\n", fname, dlerror());
-            _exit(-CGI_RETURN_DLSYM_FAILED);
-        }
-        struct rlimit limits;
-        if(getrlimit(RLIMIT_NOFILE, &limits)) {
-            LOGE("[CGI] %s getrlimit failed: %s\n", fname, strerror(errno));
-            _exit(-1);
-        }
-        LOGD(DFILE, "<cgi> max fd: %d\n", (int)limits.rlim_cur);
-        for(int i = 3; i< (int)limits.rlim_cur; i++){
-            if(i == svs[1] || i == cvs[1]){
-                continue;
-            }
-            close(i);
-        }
-        int sndbuf = BUF_LEN * 2;
-        if(setsockopt(svs[1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0)
-            LOGE("set sndbuf:%s\n", strerror(errno));
+    // fork前准备好exec参数与环境，避免在子进程中进行堆分配
+    uint64_t debug_mask = 0;
+    for (int i = 0; debug[i].name != nullptr && i < 64; ++i) {
+        debug_mask |= ((uint64_t)debug[i].enabled << i);
+    }
+    char debug_hex[32] = {0};
+    snprintf(debug_hex, sizeof(debug_hex), "%" PRIx64, debug_mask);
 
-        signal(SIGPIPE, SIG_DFL);
-        signal(SIGUSR1, SIG_IGN);
-        change_process_name(basename(filename));
-        LOGD(DFILE, "<cgi> [%s] jump to cgi main\n", basename(filename));
-        _exit(func(svs[1], cvs[1], basename(filename)));
+    char* exec_argv[] = {
+        const_cast<char*>("sproxy"),
+        const_cast<char*>("--cgi-runner"),
+        filename,
+        debug_hex,
+        nullptr,
+    };
+
+
+#if defined(__APPLE__)
+    char self_exe[PATH_MAX] = {0};
+    uint32_t exe_size = sizeof(self_exe);
+    if (_NSGetExecutablePath(self_exe, &exe_size) != 0) {
+        snprintf(self_exe, sizeof(self_exe), "%s", PREFIX "/bin/sproxy");
+    }
+#endif
+    pid = fork();
+    if (pid == 0) { // 子进程: 通过 exec self 释放父进程地址空间与页表
+        close(svs[0]);
+        close(cvs[0]);
+        int sfd = svs[1];
+        int cfd = cvs[1];
+        if (cfd == kCgiServerFd) {
+            cfd = fcntl(cfd, F_DUPFD, 5);
+            if (cfd < 0) {
+                _exit(127);
+            }
+        }
+        if (sfd != kCgiServerFd && dup2(sfd, kCgiServerFd) < 0) {
+            _exit(127);
+        }
+        if (cfd != kCgiCliFd && dup2(cfd, kCgiCliFd) < 0) {
+            _exit(127);
+        }
+        if (fcntl(kCgiServerFd, F_SETFD, 0) < 0 || fcntl(kCgiCliFd, F_SETFD, 0) < 0) {
+            _exit(127);
+        }
+        close_fds_from(5);
+#if defined(__linux__)
+        execve("/proc/self/exe", exec_argv, get_environ());
+#elif defined(__APPLE__)
+        execve(self_exe, exec_argv, get_environ());
+#endif
+        execve(PREFIX "/bin/sproxy", exec_argv, get_environ());
+        _exit(127);
+    }
+    if (pid < 0) {
+        LOGE("[CGI] %s fork failed: %s\n", fname, strerror(errno));
     }
     // 父进程
     close(svs[1]);   // 关闭管道的子进程端

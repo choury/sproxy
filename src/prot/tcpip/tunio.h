@@ -84,6 +84,7 @@ public:
     virtual void ReadData() override;
     virtual void ConsumeRData(uint64_t id) override;
     virtual size_t rlength(uint64_t id) override;
+    virtual void Unblock(uint64_t id) override;
     virtual ssize_t cap(uint64_t id) override;
     virtual bool idle(uint64_t id) override;
     virtual Addr getSrc() const override {

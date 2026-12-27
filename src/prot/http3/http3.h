@@ -26,6 +26,9 @@
 //#define HTTP3_STREAM_Reserved	    0x9	//N/A
 #define HTTP3_STREAM_MAX_PUSH_ID	0xd	//Section 7.2.7
 
+// HTTP/3 DATA 帧头最大字节数: 1 字节 type + 最多 8 字节 varint 长度
+constexpr ssize_t HTTP3_DATA_HEADER_MAX = 9;
+
 
 /*Setting Name	Value	Specification	Default
 Reserved	    0x0	    N/A	N/A

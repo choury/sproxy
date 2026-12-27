@@ -373,9 +373,19 @@ size_t TunRWer::rlength(uint64_t id) {
     }
     auto status = GetStatus(id);
     if (status->protocol == Protocol::TCP) {
-        return 1;
+        auto ts = std::static_pointer_cast<TcpStatus>(status);
+        return ts->rbuf.length() + (((ts->flags & (TCP_FIN_RECVD | TCP_FIN_DELIVERED)) == TCP_FIN_RECVD) ? 1 : 0);
     }
     return 0;
+}
+
+void TunRWer::Unblock(uint64_t id) {
+    if ((flags & (RWER_READING | RWER_CLOSING)) || stats != RWerStats::Connected) {
+        return;
+    }
+    if (rlength(id) > 0) {
+        ConsumeRData(id);
+    }
 }
 
 void TunRWer::ConsumeRData(uint64_t id) {

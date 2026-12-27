@@ -91,7 +91,13 @@ static int ListenLocalhostUdp(uint16_t port, int fd[2], const listenOption* ops)
     return 0;
 }
 
+[[noreturn]] void run_cgi_runner(int argc, char** argv);
+
 int main(int argc, char **argv) {
+    set_main_argv(argv);
+    if (argc > 1 && strcmp(argv[1], "--cgi-runner") == 0) {
+        run_cgi_runner(argc, argv);
+    }
     parseConfig(argc, argv);
     Sign sign;
     sign.add(SIGHUP,  (sig_t)reloadstrategy);

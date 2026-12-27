@@ -54,7 +54,9 @@ void Guest3::init() {
                 if(i.second.flags & (HTTP_RES_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
                     continue;
                 }
-                i.second.rw->pull(i.first);
+                if(this->rwer->cap(i.first) > HTTP3_DATA_HEADER_MAX){
+                    i.second.rw->pull(i.first);
+                }
             }
             return;
         }
@@ -66,7 +68,9 @@ void Guest3::init() {
         if(status.flags & (HTTP_RES_COMPLETED | HTTP_CLOSED_F | HTTP_RST)){
             return;
         }
-        status.rw->pull(id);
+        if(this->rwer->cap(id) > HTTP3_DATA_HEADER_MAX){
+            status.rw->pull(id);
+        }
     })->onError([this](int ret, int code){
         Error(ret, code);
     });
@@ -125,16 +129,9 @@ void Guest3::Error(int ret, int code){
     deleteLater(ret);
 }
 
-size_t Guest3::Recv(Buffer&& bb){
+size_t Guest3::RecvStream(Buffer&& bb){
     ReqStatus& status = statusmap.at(bb.id);
     assert((status.flags & HTTP_RES_COMPLETED) == 0);
-    auto len = bb.len;
-    if((http3_flag & HTTP3_FLAG_H3_DATAGRAM) && std::dynamic_pointer_cast<PMemRWer>(status.rw)){
-        LOGD(DHTTP3, "<guest3> %" PRIu64 " recv datagram [%" PRIu64"]: %zu\n",
-             status.req->request_id, bb.id, bb.len);
-        PushDatagram(std::move(bb));
-        return len;
-    }
     if(bb.len == 0){
         LOGD(DHTTP3, "<guest3> %" PRIu64" recv data [%" PRIu64"]: EOF\n",
              status.req->request_id, bb.id);
@@ -145,13 +142,54 @@ size_t Guest3::Recv(Buffer&& bb){
         }
         return 0;
     }
+    auto len = bb.len;
     if(status.req->ismethod("HEAD")){
         LOGD(DHTTP3, "<guest3> %" PRIu64" recv data [%" PRIu64"]: HEAD req discard body\n",
                 status.req->request_id, bb.id);
         return len;
     }
-    LOGD(DHTTP3, "<guest3> %" PRIu64 " recv data [%" PRIu64"]: %zu, cap: %d\n",
-            status.req->request_id, bb.id, bb.len, (int)rwer->cap(bb.id));
+    ssize_t cap = rwer->cap(bb.id) - HTTP3_DATA_HEADER_MAX;
+    if(cap <= 0) {
+        LOGD(DHTTP3, "[%" PRIu64 "]: <guest3> (%" PRIu64 ") the quic write window is full (%s)\n",
+             status.req->request_id, bb.id, status.req->geturl().c_str());
+        return 0;
+    }
+    len = std::min(len, (size_t)cap);
+    bb.truncate(len);
+    LOGD(DHTTP3, "<guest3> %" PRIu64 " recv data [%" PRIu64"]: %zu, cap: %zd\n",
+            status.req->request_id, bb.id, bb.len, cap);
+    PushData(std::move(bb));
+    return len;
+}
+
+size_t Guest3::RecvPacket(Buffer&& bb){
+    ReqStatus& status = statusmap.at(bb.id);
+    assert((status.flags & HTTP_RES_COMPLETED) == 0);
+    if(bb.len == 0){
+        LOGD(DHTTP3, "<guest3> %" PRIu64" recv packet [%" PRIu64"]: EOF\n",
+             status.req->request_id, bb.id);
+        SendData({nullptr, bb.id});
+        status.flags |= HTTP_RES_COMPLETED;
+        if(status.flags & HTTP_REQ_COMPLETED) {
+            status.cleanJob = AddJob(([this, id = bb.id]{Clean(id, NOERROR);}), 0, 0);
+        }
+        return 0;
+    }
+    auto len = bb.len;
+    if(http3_flag & HTTP3_FLAG_H3_DATAGRAM){
+        LOGD(DHTTP3, "<guest3> %" PRIu64 " recv datagram [%" PRIu64"]: %zu\n",
+             status.req->request_id, bb.id, bb.len);
+        PushDatagram(std::move(bb));
+        return len;
+    }
+    ssize_t cap = rwer->cap(bb.id) - HTTP3_DATA_HEADER_MAX;
+    if(cap < (ssize_t)len) {
+        LOGD(DHTTP3, "[%" PRIu64 "]: <guest3> (%" PRIu64 ") the quic write window is full (%s)\n",
+             status.req->request_id, bb.id, status.req->geturl().c_str());
+        return 0;
+    }
+    LOGD(DHTTP3, "<guest3> %" PRIu64 " recv packet [%" PRIu64"]: %zu, cap: %zd\n",
+            status.req->request_id, bb.id, bb.len, cap);
     PushData(std::move(bb));
     return len;
 }
@@ -177,6 +215,10 @@ void Guest3::ReqProc(uint64_t id, std::shared_ptr<HttpReqHeader> header) {
     auto _cb = response(id);
     std::shared_ptr<MemRWer> rw;
     if(strcmp(header->Dest.protocol, "udp") == 0 || strcmp(header->Dest.protocol, "icmp") == 0) {
+        _cb->onData([this, id](Buffer&& bb) -> size_t {
+            bb.id = id;
+            return RecvPacket(std::move(bb));
+        });
         rw = std::make_shared<PMemRWer>(getSrc(), getDst(), _cb);
     } else {
         rw = std::make_shared<MemRWer>(getSrc(), getDst(), _cb);
@@ -303,7 +345,7 @@ std::shared_ptr<IMemRWerCallback> Guest3::response(uint64_t id) {
         SendData({std::move(buff), len + pre, id});
     })->onData([this, id](Buffer&& bb) -> size_t {
         bb.id = id;
-        return Recv(std::move(bb));
+        return RecvStream(std::move(bb));
     })->onWrite([this, id](uint64_t){
         rwer->Unblock(id);
     })->onSignal([this, id](Signal s) {
@@ -317,9 +359,7 @@ std::shared_ptr<IMemRWerCallback> Guest3::response(uint64_t id) {
             return;
         }
     })->onCap([this, id]() -> ssize_t {
-        //这里是没办法准确计算cap的，因为rwer返回的可用量http3这里写的时候会再加头部数据
-        //多出来的数据会放入quic的fullq队列中
-        return rwer->cap(id) - 8;
+        return rwer->cap(id) - HTTP3_DATA_HEADER_MAX;
     });
 }
 

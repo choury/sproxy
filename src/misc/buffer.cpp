@@ -229,33 +229,32 @@ Buffer CBuffer::get(){
 
     uint64_t current_id = buffers.front().id;
     size_t concat_len = 0;
+    size_t merge_count = 0;
 
     for(const auto& buf : buffers){
-        if(buf.len == 0 && concat_len > 0){
-            break;
-        }
-        if(buf.id != current_id && concat_len > 0){
+        if(merge_count > 0 && (buf.len == 0 || buf.id != current_id)){
             break;
         }
         concat_len += buf.len;
+        merge_count++;
+    }
+
+    if(merge_count == 1){
+        return buffers.front();
     }
 
     Buffer result{concat_len, current_id};
+    char* dst = (char*)result.mutable_data();
     size_t pos = 0;
-    for(const auto& buf : buffers){
-        if(buf.len == 0 && pos > 0){
-            break;
-        }
-        if(buf.id != current_id && pos > 0){
-            break;
-        }
-        if(buf.len > 0){
-            memcpy((char*)result.mutable_data() + pos, buf.data(), buf.len);
-            pos += buf.len;
-        }
+    for(size_t i = 0; i < merge_count; i++){
+        const auto& buf = buffers[i];
+        memcpy(dst + pos, buf.data(), buf.len);
+        pos += buf.len;
     }
     result.truncate(concat_len);
-    return result;
+    buffers.erase(buffers.begin(), buffers.begin() + merge_count);
+    buffers.push_front(std::move(result));
+    return buffers.front();
 }
 
 const std::deque<Buffer>& CBuffer::data() const {

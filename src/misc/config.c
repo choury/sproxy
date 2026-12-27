@@ -55,6 +55,8 @@ static const char *certfile = NULL;
 static const char *keyfile = NULL;
 static const char *cafile = NULL;
 static const char *cakey = NULL;
+static const char *webdav_root = NULL;
+static const char *acme_state = NULL;
 
 static char* admin_listen = NULL;
 static char* tproxy_listen = NULL;
@@ -80,7 +82,6 @@ void openefd(){
 struct options opt = {
     .certs_dir         = NULL,
     .rootdir           = NULL,
-    .webdav_root       = NULL,
     .index_file        = NULL,
     .interface         = NULL,
     .ua                = NULL,
@@ -88,7 +89,6 @@ struct options opt = {
     .alt_svc           = NULL,
     .rproxy_name       = NULL,
     .bpf_cgroup        = NULL,
-    .acme_state        = NULL,
     .pidfile           = NULL,
     .disable_http2     = false,
     .disable_fakeip    = false,
@@ -262,7 +262,7 @@ struct option_detail {
 static struct option_detail option_detail[] = {
     {"admin", "set admin socket path for cli (/var/run/sproxy.sock is default for root and /tmp/sproxy.sock for others)", option_string, &admin_listen, NULL},
     {"alter-method", "use Alter-Method to define real method (for obfuscation), http1 only", option_bool, &opt.alter_method, (void*)true},
-    {"acme", "Enable automatic certificate management (ACME) with state directory", option_string, &opt.acme_state, NULL},
+    {"acme", "Enable automatic certificate management (ACME) with state directory", option_string, &acme_state, NULL},
     {"alt-svc", "Add alt-svc header to response or send ALTSVC frame", option_string, &opt.alt_svc, NULL},
     {"autoindex", "Enables the directory listing output (local server)", option_bool, &opt.autoindex, (void*)true},
     {"bpf", "load bpf prog to redirect for tproxy on cgroup (!!NOT WORK IN CONTAINER!!)", option_string, &opt.bpf_cgroup, NULL},
@@ -327,7 +327,7 @@ static struct option_detail option_detail[] = {
     {"trace", "print trace time if response time is larger than it", option_int64, &opt.trace_time, NULL},
     {"ua", "set user-agent for vpn auto request", option_string, &opt.ua, NULL},
     {"version", "show the version of this programme", option_bool, NULL, NULL},
-    {"webdav", "Enable webdav and set its root directory", option_string, &opt.webdav_root, NULL},
+    {"webdav", "Enable webdav and set its root directory", option_string, &webdav_root, NULL},
     {"debug", "set debug output for module", option_list, &debug_list, NULL},
     {NULL, NULL, option_bool, NULL, NULL},
 };
@@ -939,14 +939,14 @@ void postConfig(){
     opt.rootdir = (char*)malloc(PATH_MAX);
     (void)!getcwd((char*)opt.rootdir, PATH_MAX);
 
-    if (opt.webdav_root) {
+    if (webdav_root) {
         struct stat st;
-        if (stat(opt.webdav_root, &st) < 0) {
-            LOGE("access webdav root %s failed: %s\n", opt.webdav_root, strerror(errno));
+        if (stat(webdav_root, &st) < 0) {
+            LOGE("access webdav root %s failed: %s\n", webdav_root, strerror(errno));
             exit(1);
         }
         if (!S_ISDIR(st.st_mode)) {
-            LOGE("webdav root %s is not a directory\n", opt.webdav_root);
+            LOGE("webdav root %s is not a directory\n", webdav_root);
             exit(1);
         }
     }
@@ -960,8 +960,8 @@ void postConfig(){
         exit(1);
     }
 
-    if(opt.acme_state) {
-        if(opt.acme_state[0] == '\0') {
+    if(acme_state) {
+        if(acme_state[0] == '\0') {
             LOGE("acme mode requires a valid state directory\n");
             exit(1);
         }
@@ -970,23 +970,13 @@ void postConfig(){
             LOGE("acme mode require cert/key (or --certs directory)\n");
             exit(1);
         }
-        setenv("SPROXY_ACME_STATE", opt.acme_state, 1);
-        if(certfile && certfile[0]) {
-            setenv("SPROXY_ACME_CERT", certfile, 1);
-        }
-        if(keyfile && keyfile[0]) {
-            setenv("SPROXY_ACME_KEY", keyfile, 1);
-        }
-        if(opt.certs_dir) {
-            setenv("SPROXY_ACME_CERTS_DIR", opt.certs_dir, 1);
-        }
     }
 
     bool certfile_ok = false;
     if(certfile) {
         if(access(certfile, R_OK) == 0) {
             certfile_ok = true;
-        } else if(opt.acme_state && errno == ENOENT) {
+        } else if(acme_state && errno == ENOENT) {
             LOG("cert file %s missing, waiting for ACME provisioning\n", certfile);
         } else {
             LOGE("access cert file %s failed: %s\n", certfile, strerror(errno));
@@ -998,7 +988,7 @@ void postConfig(){
     if(keyfile) {
         if(access(keyfile, R_OK) == 0) {
             keyfile_ok = true;
-        } else if(opt.acme_state && errno == ENOENT) {
+        } else if(acme_state && errno == ENOENT) {
             LOG("key file %s missing, waiting for ACME provisioning\n", keyfile);
         } else {
             LOGE("access key file %s failed: %s\n", keyfile, strerror(errno));
@@ -1022,7 +1012,7 @@ void postConfig(){
         }
     }
 
-    if(has_ssl && !has_ca_cert() && !opt.acme_state && !opt.certs_dir && !certfile)
+    if(has_ssl && !has_ca_cert() && !acme_state && !opt.certs_dir && !certfile)
     {
         LOGE("ssl/quic mode require cert and key file (or --certs directory)\n");
         exit(1);
@@ -1166,6 +1156,39 @@ void postConfig(){
 #else
     opt.daemon_mode = false;
 #endif
+    if (webdav_root) {
+        setenv("SPROXY_WEBDAV_ROOT", webdav_root, 1);
+    } else {
+        unsetenv("SPROXY_WEBDAV_ROOT");
+    }
+    if (acme_state) {
+        setenv("SPROXY_ACME_STATE", acme_state, 1);
+        if (certfile && certfile[0]) {
+            setenv("SPROXY_ACME_CERT", certfile, 1);
+        } else {
+            unsetenv("SPROXY_ACME_CERT");
+        }
+        if (keyfile && keyfile[0]) {
+            setenv("SPROXY_ACME_KEY", keyfile, 1);
+        } else {
+            unsetenv("SPROXY_ACME_KEY");
+        }
+        if (opt.certs_dir && opt.certs_dir[0]) {
+            setenv("SPROXY_ACME_CERTS_DIR", opt.certs_dir, 1);
+        } else {
+            unsetenv("SPROXY_ACME_CERTS_DIR");
+        }
+    } else {
+        unsetenv("SPROXY_ACME_STATE");
+        unsetenv("SPROXY_ACME_CERT");
+        unsetenv("SPROXY_ACME_KEY");
+        unsetenv("SPROXY_ACME_CERTS_DIR");
+    }
+    if (opt.daemon_mode) {
+        setenv("SPROXY_DAEMON_MODE", "1", 1);
+    } else {
+        unsetenv("SPROXY_DAEMON_MODE");
+    }
     struct rlimit limits;
     if(getrlimit(RLIMIT_NOFILE, &limits)){
         LOGE("getrlimit nofile failed: %s\n", strerror(errno));
@@ -1220,8 +1243,11 @@ bool is_http_listen_port(uint16_t port) {
     return false;
 }
 
-void parseConfig(int argc, char **argv){
+void set_main_argv(char **argv){
     main_argv = argv;
+}
+
+void parseConfig(int argc, char **argv){
     int c;
     while((c = getopt_long(argc, argv, getopt_option, long_options, NULL)) != EOF){
         switch(c){
@@ -1358,6 +1384,7 @@ void change_process_name(const char *name){
 #else
     prctl(PR_SET_NAME, name);
 #endif
+    assert(main_argv != NULL && main_argv[0] != NULL);
     size_t len  = 0;
     int i;
     for(i = 0;main_argv[i]; i++){

@@ -136,15 +136,23 @@ void pn_namespace::PendAck() {
     }
     if(ack.ack.range_count && pend_frames.empty()){
         //append ping if only ack
-        pend_frames.push_back(quic_frame{QUIC_FRAME_PING});
+        quic_frame ping{QUIC_FRAME_PING};
+        pend_bytes += frame_size(ping);
+        pend_frames.push_back(std::move(ping));
     }
 
     dumpFrame("<", name, ack);
+    pend_bytes += frame_size(ack);
     pend_frames.push_front(std::move(ack));
 }
 
 size_t pn_namespace::sendPacket(size_t window, size_t delivered_bytes, size_t& packets_sent) {
     auto packets = sent(current_pn, largest_acked_packet + 1, pend_frames, window);
+    size_t pb = 0;
+    for(const auto& f : pend_frames) {
+        pb += frame_size(f);
+    }
+    pend_bytes = pb;
     if(packets.empty()) {
         packets_sent = 0;
         return 0;
@@ -155,6 +163,7 @@ size_t pn_namespace::sendPacket(size_t window, size_t delivered_bytes, size_t& p
 
     size_t flight_size = 0;
     for(auto& packet: packets) {
+        sent_bytes += packet.meta.sent_bytes;
         if(packet.meta.in_flight) {
             flight_size += packet.meta.sent_bytes;
         }
@@ -195,6 +204,7 @@ std::list<quic_packet_meta> pn_namespace::DetectAndRemoveAckedPackets(
                     latest_acked_pn = frame.ack.acknowledged;
                 }
             }
+            sent_bytes -= i->meta.sent_bytes;
             i = sent_packets.erase(i); //帧随包析构释放
         } else if(i->meta.pn > p.Max()){
             break;
@@ -252,6 +262,7 @@ std::list<quic_packet_pn> pn_namespace::DetectAndRemoveLostPackets(Rtt *rtt) {
         }
         if(largest_acked_packet - i->meta.pn >= kPacketThreshold || now - i->meta.sent_time >= timeThreshold){
             LOGD(DQUIC, "[%c] mark lost packet: [%" PRIu64"]\n", name, i->meta.pn);
+            sent_bytes -= i->meta.sent_bytes;
             lost_packets.emplace_back(std::move(*i));
             i = sent_packets.erase(i);
             continue;
@@ -266,6 +277,8 @@ std::list<quic_packet_pn> pn_namespace::DetectAndRemoveLostPackets(Rtt *rtt) {
 void pn_namespace::clear() {
     pend_frames.clear();
     sent_packets.clear();
+    pend_bytes = 0;
+    sent_bytes = 0;
     loss_time = UINT64_MAX;
     time_of_last_ack_eliciting_packet = 0;
     hasKey = false;

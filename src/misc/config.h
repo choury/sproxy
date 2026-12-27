@@ -77,7 +77,6 @@ struct options{
     const char *certs_dir;
     const char *config_file;
     const char *rootdir;
-    const char *webdav_root;
     const char *index_file;
     const char *interface;
     const char *ua;
@@ -85,7 +84,6 @@ struct options{
     const char *alt_svc;
     const char *rproxy_name;
     const char *bpf_cgroup;
-    const char *acme_state;
     const char *pidfile;
     bool disable_http2;
     bool disable_fakeip;
@@ -148,6 +146,7 @@ void neglect();
 void network_changed();
 int parseConfigFile(const char* config_file);
 void parseConfig(int argc, char **argv);
+void set_main_argv(char **argv);
 void postConfig();
 int parseDest(const char* proxy, struct Destination* server);
 int parseDestPath(const char* proxy, struct Destination* server, char* path);

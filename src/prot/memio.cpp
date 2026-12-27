@@ -200,7 +200,11 @@ void PMemRWer::push_data(Buffer&& bb) {
         }
     } else if(auto cb = callback.lock(); cb) {
         cb->readCB(std::move(bb));
+    } else if(rlen + bb.len > MAX_BUF_LEN) {
+        LOGE("ERROR PMemRWer rb overflow, drop packet: %d, id: %" PRIu64 ", len: %zd, rlen: %zd\n",
+             getFd(), bb.id, bb.len, rlen);
     } else {
+        rlen += bb.len;
         rb.emplace_back(std::move(bb));
     }
 }
@@ -215,6 +219,7 @@ void PMemRWer::ConsumeRData(uint64_t) {
     while(!rb.empty()) {
         auto bb = std::move(rb.front());
         rb.pop_front();
+        rlen -= bb.len;
         cb->readCB(std::move(bb));
     }
 }

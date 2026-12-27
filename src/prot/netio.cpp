@@ -521,6 +521,14 @@ size_t PacketRWer::rlength(uint64_t) {
     return 0;
 }
 
+ssize_t PacketRWer::cap(uint64_t) {
+    return wlen < MAX_BUF_LEN ? (ssize_t)(MAX_BUF_LEN - wlen) : 0;
+}
+
+bool PacketRWer::drained() {
+    return wbuff.empty();
+}
+
 void PacketRWer::ConsumeRData(uint64_t) {
 }
 
@@ -544,6 +552,7 @@ ssize_t PacketRWer::Write(std::set<uint64_t>& writed_list) {
         // ignore error, udp is unreliable
         writed_list.emplace(bb->id);
         wbuff.clear();
+        wlen = 0;
         return ret;
     } else {
         static iovec iovs[IOV_MAX];
@@ -623,6 +632,11 @@ void PacketRWer::Send(Buffer&& bb) {
     assert((flags & RWER_SHUTDOWN) == 0);
     if(bb.len == 0){
         flags |= RWER_SHUTDOWN;
+    } else if(wlen + bb.len > MAX_BUF_LEN){
+        LOGE("ERROR packet wbuff overflow, drop packet: %d, id: %" PRIu64 ", len: %zd, wlen: %zd\n",
+             getFd(), bb.id, bb.len, wlen);
+        send_failed++;
+        return;
     }
     addEvents(RW_EVENT::WRITE);
     LOGD(DRWER, "push to packet wbuff %d: id: %" PRIu64", len: %zd, refs: %zd, wlen: %zd\n",

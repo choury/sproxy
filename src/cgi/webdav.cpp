@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <cstdio>
+#include <stdlib.h>
 
 using std::string;
 using std::vector;
@@ -81,6 +82,7 @@ static string uri_path_encode(const string& path) {
 }
 
 class WebdavHandler : public CgiHandler {
+    string webdav_root;
     string fs_path;
     string href_path;
     int put_fd = -1;
@@ -177,7 +179,7 @@ class WebdavHandler : public CgiHandler {
         if (!startwith(dest_rel.c_str(), "webdav/")) {
             return respondStatus(S403);
         }
-        string dest_fs = pathjoin(opt.webdav_root, dest_rel.substr(7));
+        string dest_fs = pathjoin(webdav_root, dest_rel.substr(7));
         fs::path src(fs_path);
         fs::path dst(dest_fs);
         if (dst == src) {
@@ -263,11 +265,16 @@ public:
     WebdavHandler(int sfd, int cfd, const char* name, const CGI_Header* header)
         : CgiHandler(sfd, -1, name, header) {
         close(cfd);
+        const char* env_root = getenv("SPROXY_WEBDAV_ROOT");
+        if (env_root == nullptr || env_root[0] == '\0') {
+            return;
+        }
+        webdav_root = env_root;
         href_path = resolve(req->filename);
         if(href_path == "webdav") {
-            fs_path = opt.webdav_root;
+            fs_path = webdav_root;
         }else if(startwith(href_path.c_str(), "webdav/" )){
-            fs_path = pathjoin(opt.webdav_root, href_path.substr(7));
+            fs_path = pathjoin(webdav_root, href_path.substr(7));
         }else{
             // wrong path
             return;

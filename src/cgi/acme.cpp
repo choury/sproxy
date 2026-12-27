@@ -6,6 +6,7 @@
 #include <thread>
 #include <future>
 #include <cstring>
+#include <stdlib.h>
 
 extern "C" int acme_request_certificate(const char* domain,
                                         const char* contact,
@@ -23,7 +24,8 @@ class handler: public CgiHandler {
         if(!req->has("X-Authorized", "1")) {
             return Unauthorized();
         }
-        if(opt.acme_state == nullptr) {
+        const char* acme_state = getenv("SPROXY_ACME_STATE");
+        if (acme_state == nullptr || acme_state[0] == '\0') {
             return respondStatus(S403);
         }
         std::string domain;

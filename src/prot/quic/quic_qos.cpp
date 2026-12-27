@@ -308,6 +308,7 @@ void QuicQos::HandleRetry() {
         }
     }
     ns->sent_packets.clear();
+    ns->sent_bytes = 0;
 }
 
 void QuicQos::maySend(bool acked) {
@@ -333,6 +334,7 @@ void QuicQos::PushFrame(pn_namespace* ns, quic_frame frame) {
     }
     dumpFrame("<", ns->name, frame);
     assert(frame.type != QUIC_FRAME_ACK && frame.type != QUIC_FRAME_ACK_ECN);
+    ns->pend_bytes += frame_size(frame);
     ns->pend_frames.push_back(std::move(frame));
     maySend();
 }
@@ -340,6 +342,7 @@ void QuicQos::PushFrame(pn_namespace* ns, quic_frame frame) {
 void QuicQos::FrontFrame(pn_namespace* ns, quic_frame frame) {
     dumpFrame("*<", ns->name, frame);
     assert(frame.type != QUIC_FRAME_ACK && frame.type != QUIC_FRAME_ACK_ECN);
+    ns->pend_bytes += frame_size(frame);
     ns->pend_frames.push_front(std::move(frame));
     maySend();
 }
@@ -368,14 +371,7 @@ size_t QuicQos::PendingSize(OSSL_ENCRYPTION_LEVEL level) {
     if(ns == nullptr) {
         return 0;
     }
-    size_t len = 0;
-    for(auto& i : ns->pend_frames) {
-        len += frame_size(i);
-    }
-    for(auto& i : ns->sent_packets) {
-        len += i.meta.sent_bytes;
-    }
-    return len;
+    return ns->pending_bytes();
 }
 
 size_t QuicQos::mem_usage() {

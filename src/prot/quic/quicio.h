@@ -143,6 +143,8 @@ protected:
     uint64_t nextRemoteBiId;
     std::map <uint64_t, QuicStreamStatus> streammap;
     std::list<quic_frame> fullq;  //被流控挡住的待发stream帧
+    size_t   fullq_bytes = 0;
+    uint64_t next_wake_id = 0;
     std::deque<Buffer*> datagrams;
 
     uint64_t max_idle_timeout = 120000;
@@ -228,6 +230,8 @@ protected:
 
 
     void notifyBlocked(uint64_t id);
+    int64_t localSendWindow();
+    void wakeStreams();
     Job keepAlive_timer = nullptr;
     void keepAlive_action();
     Job disconnect_timer = nullptr;
@@ -353,6 +357,7 @@ public:
     explicit QuicRWer(const Destination& dest, std::shared_ptr<IRWerCallback> cb);
     explicit QuicRWer(int fd, const sockaddr_storage *peer, SSL_CTX *ctx, Quic_server* server);
     virtual void Send(Buffer&& bb) override;
+    virtual void Unblock(uint64_t id) override;
     virtual void Close() override;
     virtual bool isTls() override {
         return true;
@@ -396,6 +401,7 @@ protected:
     virtual void push_data(Buffer&& bb) override;
     virtual void Send(Buffer&& bb) override;
     virtual void ConsumeRData(uint64_t) override;
+    virtual size_t rlength(uint64_t id) override;
 public:
     explicit QuicMer(SSL_CTX *ctx,
                     const Addr& src, const Addr& dst,
@@ -415,6 +421,7 @@ public:
         return MAX_BUF_LEN - rblen;
     }
 
+    virtual void Unblock(uint64_t id) override;
     virtual void Close() override;
     virtual void dump_status(Dumper dp, void* param) override;
     virtual NetStat getNetStat() override;

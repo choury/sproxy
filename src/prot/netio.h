@@ -89,7 +89,7 @@ class PacketRWer: public SocketRWer{
 protected:
     char rb[BUF_LEN];
     std::deque<Buffer> wbuff;
-    size_t             wlen;
+    size_t             wlen = 0;
     uint64_t tx_pkts = 0;
     uint64_t rx_pkts = 0;
     uint64_t send_failed = 0;
@@ -101,6 +101,8 @@ public:
 
     //for read buffer
     virtual size_t rlength(uint64_t id) override;
+    virtual ssize_t cap(uint64_t id) override;
+    virtual bool drained() override;
     virtual size_t mem_usage() override {
         return sizeof(*this) + wlen;
     }

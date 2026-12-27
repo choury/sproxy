@@ -409,33 +409,65 @@ void test_cbuffer_tail_room() {
     Buffer nullbuf(nullptr);
     assert(nullbuf.room() == 0);
 
-    // 多缓冲时get()必须拼接交付全部同id数据：h2等消费方依赖一次拿到
-    // 尽量多的连续数据来处理跨缓冲的帧，即使队首已经很大也不能只返回队首
+    // 多缓冲时get()必须拼接交付全部同id数据并原地写回队首：h2/rpc等消费方依赖一次拿到
+    // 全部连续数据，同时原地写回避免后续逐步consume+get反复重分配
     CBuffer bulk;
     Buffer big1(BUF_LEN);
+    memset(big1.mutable_data(), 'A', BUF_LEN);
     big1.truncate(BUF_LEN);
-    Buffer big2(16);
-    big2.truncate(9);
+    const char tail_bytes[] = "123456789";
+    Buffer big2(tail_bytes, 9);
     bulk.put(std::move(big1));
     bulk.put(std::move(big2));
-    const void* small_data = bulk.data().back().data();
     Buffer got = bulk.get();
     assert(got.len == BUF_LEN + 9);
-    assert(memcmp((const char*)got.data() + BUF_LEN, small_data, 9) == 0); // 尾部小块被拼进来
-    bulk.consume(BUF_LEN + 9);
+    assert(bulk.data().size() == 1); // 已原地写回合并为单块
+    assert(memcmp((const char*)got.data() + BUF_LEN, tail_bytes, 9) == 0); // 尾部小块被拼进来
+    const void* merged_ptr = got.data();
+    bulk.consume(100);
+    Buffer got2 = bulk.get();
+    assert(got2.len == BUF_LEN + 9 - 100);
+    assert(got2.data() == (const char*)merged_ptr + 100); // 再次get零拷贝零重分配
+    bulk.consume(got2.len);
     assert(bulk.empty());
+
+    // 大量同id分块首次get()全部合并写回单块，后续逐步消费零拷贝零重分配
+    CBuffer huge;
+    for(int i = 0; i < 20; i++){
+        Buffer chunk(BUF_LEN);
+        memset(chunk.mutable_data(), 'a' + i, BUF_LEN);
+        chunk.truncate(BUF_LEN);
+        huge.put(std::move(chunk));
+    }
+    assert(huge.length() == 20 * BUF_LEN);
+    Buffer hgot = huge.get();
+    assert(hgot.len == 20 * BUF_LEN);
+    assert(huge.data().size() == 1);
+    const void* hptr = hgot.data();
+    huge.consume(BUF_LEN);
+    Buffer hgot2 = huge.get();
+    assert(hgot2.data() == (const char*)hptr + BUF_LEN);
+    assert(hgot2.len == 19 * BUF_LEN);
+    assert(huge.data().size() == 1);
+    assert(((const char*)hgot2.data())[0] == 'a' + 1);
+    assert(((const char*)hgot2.data())[18 * BUF_LEN] == 'a' + 19);
+    huge.consume(huge.length());
+    assert(huge.empty());
 
     // 队首较小仍走拼接
     CBuffer trickle;
     Buffer small1(16);
+    memset(small1.mutable_data(), 'X', 8);
     small1.truncate(8);
     Buffer small2(16);
+    memset(small2.mutable_data(), 'Y', 8);
     small2.truncate(8);
     trickle.put(std::move(small1));
     trickle.put(std::move(small2));
     Buffer merged = trickle.get();
     assert(merged.len == 16);
-    assert(memcmp((const char*)merged.data(), trickle.data().front().data(), 8) == 0);
+    assert(trickle.data().size() == 1);
+    assert(memcmp(merged.data(), "XXXXXXXXYYYYYYYY", 16) == 0);
 
     std::cout << "✓ CBuffer tail room tests passed\n";
 }

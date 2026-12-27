@@ -79,7 +79,9 @@ public:
         if (auto cb = callback.lock(); cb) {
             cb->writeCB(id);
         }
-        addEvents(RW_EVENT::WRITE);
+        if (!drained()) {
+            addEvents(RW_EVENT::WRITE);
+        }
     }
     virtual void SendHeader(std::shared_ptr<HttpResHeader> header) {
         if(auto cb = _callback.lock(); cb) {
@@ -90,7 +92,12 @@ public:
         if(auto cb = _callback.lock(); cb) {
             cb->read_cb(id);
         }
-        FullRWer::Unblock(id);
+        if((flags & (RWER_READING | RWER_CLOSING)) || stats == RWerStats::Error) {
+            return;
+        }
+        if(rlength(id) > 0 || (isEof() && (flags & RWER_EOFDELIVED) == 0)) {
+            ConsumeRData(id);
+        }
     }
 
     //void SetConnectCB(std::function<void(const sockaddr_storage&)> connectCB);
@@ -116,6 +123,10 @@ public:
 class PMemRWer: public MemRWer {
 protected:
     std::deque<Buffer> rb;
+    size_t rlen = 0;
+    virtual size_t rlength(uint64_t) override {
+        return rlen;
+    }
 public:
     using MemRWer::MemRWer;
 
@@ -125,6 +136,9 @@ public:
     virtual void Send(Buffer&& bb) override;
     virtual void push_data(Buffer&& bb) override;
     virtual void ConsumeRData(uint64_t) override;
+    virtual size_t mem_usage() override {
+        return sizeof(*this) + wbuff.length() + rlen;
+    }
     void reflect(IVisitor& v) override {
         MemRWer::reflect(v);
         reflect_all(rb);

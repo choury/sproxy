@@ -958,6 +958,7 @@ QuicBase::iterator QuicBase::openStream(uint64_t id) {
 void QuicBase::cleanStream(uint64_t id) {
     assert(idle(id));
     LOGD(DQUIC, "clean idle stream: %" PRIu64"\n", id);
+    bool freed_fullq = false;
     for(auto i = fullq.begin(); i != fullq.end(); ){
         if(i->stream.id != id) {
             i++;
@@ -966,6 +967,8 @@ void QuicBase::cleanStream(uint64_t id) {
         LOGD(DQUIC, "discard data: %" PRIu64" - %" PRIu64"\n",
              i->stream.offset, i->stream.offset + i->stream.length);
         my_sent_data -= i->stream.length;
+        fullq_bytes -= i->stream.length;
+        freed_fullq = true;
         i = fullq.erase(i);
     }
     if(streammap.count(id)){
@@ -982,6 +985,9 @@ void QuicBase::cleanStream(uint64_t id) {
                 remote_ubi_released++;
             }
         }
+    }
+    if(freed_fullq) {
+        wakeStreams();
     }
 }
 
@@ -1191,12 +1197,7 @@ QuicBase::FrameResult QuicBase::handleFrames(quic_context *context, quic_frame& 
             return FrameResult::ok;
         }
         his_max_data = frame.extra;
-        for(const auto& [id, stream]: streammap){
-            if(!canSend(id, true)) {
-                continue;
-            }
-            onWrite(id);
-        }
+        wakeStreams();
         return FrameResult::ok;
     case QUIC_FRAME_DATA_BLOCKED: {
         auto recv_max_data = frame.extra;
@@ -1280,6 +1281,7 @@ QuicBase::FrameResult QuicBase::handleFrames(quic_context *context, quic_frame& 
                 break;
             }
             bool fin = i->type & QUIC_FRAME_STREAM_FIN_F;
+            fullq_bytes -= i->stream.length;
             qos->PushFrame(ssl_encryption_application, std::move(*i));
             if(fin) {
                 status.flags |= STREAM_FLAG_FIN_SENT;
@@ -1485,6 +1487,48 @@ void QuicBase::resendFrames(pn_namespace* ns, quic_frame frame) {
     }
 }
 
+int64_t QuicBase::localSendWindow() {
+    const pn_namespace* app_ns = qos->GetNamespace(ssl_encryption_application);
+    if(isClosing || app_ns == nullptr) {
+        return 0;
+    }
+    constexpr int64_t kCongestedBufFloor = 64 * 1024;
+    size_t unsent = app_ns->pend_bytes + fullq_bytes;
+    size_t pending = app_ns->pending_bytes() + fullq_bytes;
+    int64_t localcap = (int64_t)MAX_BUF_LEN - (int64_t)pending;
+    int64_t cwnd_left = (int64_t)qos->windowLeft() - (int64_t)unsent;
+    int64_t cwnd_cap = std::max<int64_t>(cwnd_left, kCongestedBufFloor - (int64_t)pending);
+    return std::min(localcap, cwnd_cap);
+}
+
+void QuicBase::wakeStreams() {
+    if(localSendWindow() <= 0) {
+        return;
+    }
+    std::vector<uint64_t> wake_ids;
+    wake_ids.reserve(streammap.size());
+    auto start = streammap.lower_bound(next_wake_id);
+    for(auto it = start; it != streammap.end(); ++it) {
+        if(canSend(it->first, true)) {
+            wake_ids.push_back(it->first);
+        }
+    }
+    for(auto it = streammap.begin(); it != start; ++it) {
+        if(canSend(it->first, true)) {
+            wake_ids.push_back(it->first);
+        }
+    }
+    for(uint64_t id : wake_ids) {
+        if(localSendWindow() <= 0) {
+            return;
+        }
+        next_wake_id = id + 1;
+        if(streammap.count(id) && canSend(id, true)) {
+            onWrite(id);
+        }
+    }
+}
+
 int QuicBase::handle1RttPacket(const quic_pkt_header* header, std::deque<quic_frame>& frames) {
     auto context = &contexts[ssl_encryption_application];
     if(!SSL_is_server(ssl)) {
@@ -1494,12 +1538,12 @@ int QuicBase::handle1RttPacket(const quic_pkt_header* header, std::deque<quic_fr
     while(!frames.empty()) {
         auto frame = std::move(frames.front());
         frames.pop_front();
-        auto acked = qos->handleFrame(context->level, header->pn, frame);
-        for(auto& id: acked) {
-            if(!canSend(id, true)) {
-                continue;
-            }
-            onWrite(id);
+        qos->handleFrame(context->level, header->pn, frame);
+        if(frame.type == QUIC_FRAME_ACK || frame.type == QUIC_FRAME_ACK_ECN) {
+            wakeStreams();
+        }
+        if(isClosing) {
+            return 0;
         }
         if(handleFrames(context, frame) == FrameResult::error){
             return 1;
@@ -1557,6 +1601,7 @@ void QuicBase::sendData(Buffer&& bb) {
     }
     notifyBlocked(id);
     if(stream.my_offset > stream.his_max_data) {
+        fullq_bytes += frame.stream.length;
         fullq.push_back(std::move(frame));
         LOGD(DQUIC, "push data [%" PRIu64"] to fullq: <%zd/%" PRIu64"> <%" PRIu64"/%" PRIu64">\n",
              id, stream.my_offset, stream.his_max_data, my_sent_data, his_max_data);
@@ -1813,10 +1858,12 @@ ssize_t QuicBase::window(uint64_t id) {
         return 0;
     }
     assert(my_sent_data <= his_max_data);
-    int streamcap = (int)stream.his_max_data - (int)stream.my_offset;
-    int globalcap = (int)his_max_data - (int)my_sent_data;
-    int window = std::max((int)qos->windowLeft(), 1024 * 1024);
-    return std::min({streamcap, globalcap, window});
+    int64_t streamcap = stream.his_max_data > stream.my_offset
+                        ? (int64_t)(stream.his_max_data - stream.my_offset) : 0;
+    int64_t globalcap = his_max_data > my_sent_data
+                        ? (int64_t)(his_max_data - my_sent_data) : 0;
+    int64_t res = std::min({streamcap, globalcap, localSendWindow()});
+    return res > 0 ? (ssize_t)res : 0;
 }
 
 size_t QuicBase::rlength(uint64_t id) {
@@ -1869,10 +1916,10 @@ bool QuicBase::canSend(uint64_t id, bool checkWindow) {
         return false;
     }
     if (checkWindow) {
-        if (stream.his_max_data - stream.my_offset < his_max_payload_size) {
+        if (stream.his_max_data <= stream.my_offset) {
             return false;
         }
-        if (his_max_data - my_sent_data < his_max_payload_size) {
+        if (his_max_data <= my_sent_data) {
             return false;
         }
     }
@@ -2278,6 +2325,15 @@ void QuicRWer::ConsumeRData(uint64_t id) {
 
 size_t QuicRWer::rlength(uint64_t id) {
     return QuicBase::rlength(id);
+}
+
+void QuicRWer::Unblock(uint64_t id) {
+    if ((flags & (RWER_READING | RWER_CLOSING)) || stats != RWerStats::Connected) {
+        return;
+    }
+    if (rlength(id) > 0) {
+        ConsumeRData(id);
+    }
 }
 
 void QuicRWer::waitconnectHE(RW_EVENT events) {
@@ -2764,6 +2820,22 @@ void QuicMer::ConsumeRData(uint64_t id) {
         return;
     }
     sinkData(id);
+}
+
+size_t QuicMer::rlength(uint64_t id) {
+    return QuicBase::rlength(id);
+}
+
+void QuicMer::Unblock(uint64_t id) {
+    if(auto cb = _callback.lock(); cb) {
+        cb->read_cb(id);
+    }
+    if ((flags & (RWER_READING | RWER_CLOSING)) || stats != RWerStats::Connected) {
+        return;
+    }
+    if (rlength(id) > 0) {
+        ConsumeRData(id);
+    }
 }
 
 void QuicMer::Close() {

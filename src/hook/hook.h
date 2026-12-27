@@ -13,7 +13,7 @@
 // Hook 管理器，用于注册和移除回调，并在需要时触发
 class HookManager{
 public:
-    HookManager();
+    HookManager() = default;
     // 注册回调
     void Register(const void* hooker, std::shared_ptr<IHookCallback> cb) {
         LOG("hooker registered: %p\n", hooker);
@@ -35,11 +35,13 @@ public:
 
     bool AddHooker(bool* hooker, std::string func, const char* line);
 
-    const std::unordered_map<const void*, std::string>& GetHookers() const {
+    const std::unordered_map<const void*, std::string>& GetHookers() {
+        ensureSymbolsLoaded();
         return hookers;
     }
 
     void dump(Dumper dp, void* param) {
+        ensureSymbolsLoaded();
         dp(param, "Hookers:\n");
         for(const auto& [hooker, msg]: hookers) {
             dp(param, "  %p: %s\n", hooker, msg.c_str());
@@ -52,7 +54,9 @@ public:
 private:
     std::unordered_map<const void*, std::shared_ptr<IHookCallback>> callbacks;
     std::unordered_map<const void*, std::string> hookers;
+    bool symbols_loaded = false;
 
+    void ensureSymbolsLoaded();
     void AddHookSymbol(const void* addr, const char* mangled);
 };
 

@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <time.h>
 #include <string.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <assert.h>
 
@@ -338,6 +339,14 @@ void File::dump_usage(Dumper dp, void *param) {
 void File::getfile(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer> rw, bool authorized) {
     uint64_t id = req->request_id;
     std::string filename = resolve(req->filename);
+    const char* webdav_root = getenv("SPROXY_WEBDAV_ROOT");
+    if (webdav_root != nullptr && webdav_root[0] == '\0') {
+        webdav_root = nullptr;
+    }
+    const char* acme_state = getenv("SPROXY_ACME_STATE");
+    if (acme_state != nullptr && acme_state[0] == '\0') {
+        acme_state = nullptr;
+    }
     bool is_webdav = false;
     auto sheader = HttpResHeader::create(S401, sizeof(S401), id);
     sheader->set("WWW-Authenticate", "Basic realm=\"Secure Area\"");
@@ -366,17 +375,17 @@ void File::getfile(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer> 
         //for compatibility
         std::string cgi = pathjoin(opt.rootdir, std::string("cgi/libtest") + LIBSUFFIX);
         return getcgi(req, cgi.c_str(), rw);
-    }else if(opt.webdav_root && (req->ismethod("GET") || req->ismethod("HEAD")) && startwith(filename.c_str(), "webdav/")){
+    }else if(webdav_root && (req->ismethod("GET") || req->ismethod("HEAD")) && startwith(filename.c_str(), "webdav/")){
         if(!authorized) {
             return response(rw, sheader, "[[Authorization needed]]\n");
         }
         is_webdav = true;
         //strip "/webdav/"
         filename = resolve(req->filename.substr(7));
-    }else if(opt.webdav_root && (filename == "webdav" || startwith(filename.c_str(), "webdav/"))){
+    }else if(webdav_root && (filename == "webdav" || startwith(filename.c_str(), "webdav/"))){
         std::string cgi = pathjoin(opt.rootdir, std::string("cgi/libwebdav") + LIBSUFFIX);
         return getcgi(req, cgi.c_str(), rw);
-    }else if(opt.acme_state && startwith(filename.c_str(), ".well-known/acme-challenge/")) {
+    }else if(acme_state && startwith(filename.c_str(), ".well-known/acme-challenge/")) {
         std::string cgi = pathjoin(opt.rootdir, std::string("cgi/libacme") + LIBSUFFIX);
         return getcgi(req, cgi.c_str(), rw);
     }
@@ -393,7 +402,7 @@ void File::getfile(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer> 
             filename = filename.substr(0, pos) + LIBSUFFIX;
             suffix = LIBSUFFIX;
         }
-        std::string path = pathjoin(is_webdav ? opt.webdav_root: opt.rootdir, filename);
+        std::string path = pathjoin(is_webdav ? webdav_root: opt.rootdir, filename);
         struct stat st;
         if(stat(path.c_str(), &st) < 0){
             LOGE("get file stat failed %s: %s\n", path.c_str(), strerror(errno));
