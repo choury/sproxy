@@ -174,6 +174,9 @@ function test_http(){
     # rproxy/local with redirect follow
     curl -f -v -L http://$HOSTNAME:$1/rproxy/local/$HOSTNAME:$1/cgi > /dev/null 2>> curl.log
     [ $? -ne 0 ] && echo "rproxy/local test 2 failed" && exit 1
+    # rproxy/local without scheme and with unencoded '://' in query string
+    curl -f -v "http://$HOSTNAME:$1/rproxy/local/$HOSTNAME:$1/sites.list?redirect_uri=https://example.com/cb&resource=https://example.com/mcp" > /dev/null 2>> curl.log
+    [ $? -ne 0 ] && echo "rproxy/local test 3 failed" && exit 1
     echo ""
 }
 

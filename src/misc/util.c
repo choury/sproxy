@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <assert.h>
 #include <errno.h>
+#include <ctype.h>
 #include <signal.h>
 #include <dirent.h>
 #include <sys/un.h>
@@ -459,14 +460,18 @@ static int spliturl_impl(const char* url, struct Addr* server, char* path, struc
     }
 
     const char* url_end = url + strlen(url);
-    // scan scheme by '://'
-    const char *scan_pos = strstr(url, "://");
+    // scan scheme by '://', RFC 3986 §3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+    const char *scan_pos = url;
     size_t scheme_len = 0;
-    if (scan_pos) {
-        scheme_len = scan_pos - url;
-        scan_pos += 3;
-    } else {
-        scan_pos = url;
+    if (isalpha((unsigned char)url[0])) {
+        const char *p = url + 1;
+        while (isalnum((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.') {
+            p++;
+        }
+        if (strncmp(p, "://", 3) == 0) {
+            scheme_len = (size_t)(p - url);
+            scan_pos = p + 3;
+        }
     }
     if(scheme_len){
         if(scheme_len >= sizeof(server->scheme)) {
