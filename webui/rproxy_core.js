@@ -2,6 +2,9 @@
   scope.RProxy = scope.RProxy || {};
 
   scope.RProxy.parseContext = function(url) {
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return null;
+    }
     var u;
     try {
       u = new URL(url, scope.location ? scope.location.href : undefined);
@@ -384,7 +387,7 @@
         const rewritten = scope.RProxy.rewritePing(value, ctx, baseUrl);
         return pre + attr + '=' + quote + rewritten + quote;
       });
-    out = out.replace(/(^|\s)((?:xlink:)?(?:href|src|action|poster))\s*=\s*(['"])([^'"]+)\3/gi,
+    out = out.replace(/(^|\s)((?:xlink:)?(?:href|src|action|formaction|poster))\s*=\s*(['"])([^'"]+)\3/gi,
       (match, pre, attr, quote, url) => {
         const rewritten = scope.RProxy.rewriteUrl(url, ctx, baseUrl);
         return pre + attr + '=' + quote + rewritten + quote;

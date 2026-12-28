@@ -15,6 +15,7 @@
     href: RProxy.rewriteUrl,
     src: RProxy.rewriteUrl,
     action: RProxy.rewriteUrl,
+    formaction: RProxy.rewriteUrl,
     poster: RProxy.rewriteUrl,
     srcset: RProxy.rewriteSrcset,
     ping: RProxy.rewritePing,
@@ -31,37 +32,86 @@
   }
   function shouldUnwrapAttr(name) {
     var lower = toLower(name);
-    return lower === 'href' || lower === 'src' || lower === 'action' || lower === 'poster';
+    return lower === 'href' || lower === 'src' || lower === 'action' || lower === 'formaction' || lower === 'poster';
   }
 
-  var lastNavigateRewrite = null;
-  var lastNavigateAt = 0;
+  // 在任何对外伪装 patch 之前保存原生 getter/方法，代理内部判断一律读取真实值，
+  // 避免读取到自己 unwrap 后的伪装值导致比较失真或重复改写。
+  var origGetAttr = Element.prototype.getAttribute;
+  var origSetAttr = Element.prototype.setAttribute;
+  var navDestUrlDesc = (window.NavigationDestination && NavigationDestination.prototype)
+    ? Object.getOwnPropertyDescriptor(NavigationDestination.prototype, 'url')
+    : null;
+  var origNavDestUrl = (navDestUrlDesc && typeof navDestUrlDesc.get === 'function')
+    ? navDestUrlDesc.get
+    : null;
+
+  function rewriteRawAttr(el, name) {
+    if (!el || typeof origGetAttr !== 'function' || typeof origSetAttr !== 'function') return;
+    var rawVal = origGetAttr.call(el, name);
+    if (typeof rawVal !== 'string' || !rawVal) return;
+    var trimmed = rawVal.trim();
+    if (!trimmed || trimmed.indexOf('#') === 0 || trimmed.toLowerCase().indexOf('javascript:') === 0) return;
+    var rewritten = rewrite(rawVal);
+    if (rewritten !== rawVal) {
+      origSetAttr.call(el, name, rewritten);
+    }
+  }
+
+  function rewriteFormTarget(form, submitter) {
+    if (submitter && typeof origGetAttr === 'function') {
+      var rawFormAction = origGetAttr.call(submitter, 'formaction');
+      if (typeof rawFormAction === 'string') {
+        if (rawFormAction) rewriteRawAttr(submitter, 'formaction');
+        return;
+      }
+    }
+    if (form && form.tagName === 'FORM') {
+      rewriteRawAttr(form, 'action');
+    }
+  }
+
+  function isSubmitControl(node) {
+    if (!node || !node.tagName) return false;
+    var tag = node.tagName;
+    if (tag === 'BUTTON') {
+      var btnType = (typeof node.type === 'string' ? node.type : '').toLowerCase();
+      return !btnType || btnType === 'submit';
+    }
+    if (tag === 'INPUT') {
+      var inpType = (typeof node.type === 'string' ? node.type : '').toLowerCase();
+      return inpType === 'submit' || inpType === 'image';
+    }
+    return false;
+  }
+
   try {
     if (window.navigation && navigation.addEventListener) {
       navigation.addEventListener('navigate', function(event){
         try {
-          if (!event || event.hashChange || event.downloadRequest) return;
+          if (!event || event.hashChange || event.downloadRequest || event.formData) return;
+          if (event.navigationType === 'reload' || event.navigationType === 'traverse') return;
 
           var dest = event.destination;
+          if (!dest || dest.sameDocument) return;
 
-          // Avoid forcing full reloads on same-document SPA navigations (history.pushState/replaceState).
-          // Let the app/router handle these; our history.pushState hook already rewrites URLs.
-          if (dest && dest.sameDocument && (event.navigationType === 'push' || event.navigationType === 'replace')) return;
-          if (!dest || !dest.url) return;
-          var rewritten = rewrite(dest.url);
+          var rawDestUrl = origNavDestUrl ? origNavDestUrl.call(dest) : dest.url;
+          if (!rawDestUrl) return;
+          var rewritten = rewrite(rawDestUrl);
           var absRewritten = rewritten;
           try {
             absRewritten = new URL(rewritten, window.location.href).href;
-            if (absRewritten === dest.url || absRewritten === window.location.href) return;
+            if (absRewritten === rawDestUrl) return;
           } catch (e) {
-            if (rewritten === dest.url || rewritten === window.location.href) return;
+            if (rewritten === rawDestUrl) return;
           }
-          var now = Date.now ? Date.now() : +new Date();
-          if (lastNavigateRewrite && absRewritten === lastNavigateRewrite && now - lastNavigateAt < 1000) return;
-          if (event.cancelable) event.preventDefault();
-          lastNavigateRewrite = absRewritten;
-          lastNavigateAt = now;
-          window.location.href = rewritten;
+          if (!event.cancelable) return;
+          event.preventDefault();
+          if (event.navigationType === 'replace') {
+            window.location.replace(rewritten);
+          } else {
+            window.location.href = rewritten;
+          }
         } catch (e) {}
       });
     }
@@ -187,42 +237,84 @@
       if (e.defaultPrevented) return;
       
       var path = e.composedPath ? e.composedPath() : [];
-      var target = path.length > 0 ? path[0] : e.target;
+      var linkTarget = null;
+      var submitterTarget = null;
       
-      // Use composedPath to find the anchor tag even inside Shadow DOM
-      var foundLink = false;
+      // Use composedPath to find anchor tags and form submit controls even inside Shadow DOM
       for (var i = 0; i < path.length; i++) {
           var node = path[i];
-          if (node.tagName === 'A' && node.href) {
-              target = node; // Treat this as the target
-              foundLink = true;
-              break;
+          if (!linkTarget && node.tagName === 'A' && node.href) {
+              linkTarget = node;
           }
-          if (node === document) break;
+          if (!submitterTarget && isSubmitControl(node)) {
+              submitterTarget = node;
+          }
+          if (node === document || (linkTarget && submitterTarget)) break;
       }
       
-      if (!foundLink) {
-           // Fallback for browsers without composedPath or non-shadow clicks
-           target = e.target;
-           while(target && target !== document){
-               if(target.tagName === 'A' && target.href){
-                   foundLink = true;
-                   break;
+      if (path.length === 0) {
+           // Fallback for browsers without composedPath
+           var cur = e.target;
+           while(cur && cur !== document){
+               if(!linkTarget && cur.tagName === 'A' && cur.href){
+                   linkTarget = cur;
                }
-               target = target.parentNode;
+               if(!submitterTarget && isSubmitControl(cur)){
+                   submitterTarget = cur;
+               }
+               if (linkTarget && submitterTarget) break;
+               cur = cur.parentNode;
            }
       }
 
-      if(foundLink){
-          var href = target.getAttribute('href');
-          if(href && !href.startsWith('javascript:') && !href.startsWith('#')){
-              var rewritten = rewrite(href);
-              if(rewritten !== href) {
-                   target.setAttribute('href', rewritten);
-              }
-          }
+      if (linkTarget) {
+          rewriteRawAttr(linkTarget, 'href');
+      }
+      if (submitterTarget) {
+          try {
+              rewriteFormTarget(submitterTarget.form, submitterTarget);
+          } catch (err) {}
       }
   }, true);
+
+  function onFormSubmit(e) {
+      if (e.defaultPrevented) return;
+      try {
+          rewriteFormTarget(e.target, e.submitter);
+      } catch (err) {}
+  }
+
+  window.addEventListener('submit', onFormSubmit, true);
+
+  if (Element.prototype.attachShadow) {
+      var origAttachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function(init) {
+          var shadow = origAttachShadow.call(this, init);
+          try {
+              if (shadow && shadow.addEventListener) {
+                  shadow.addEventListener('submit', onFormSubmit, true);
+              }
+          } catch (e) {}
+          return shadow;
+      };
+  }
+
+  if (window.HTMLFormElement && HTMLFormElement.prototype) {
+      var origFormSubmit = HTMLFormElement.prototype.submit;
+      if (typeof origFormSubmit === 'function') {
+          HTMLFormElement.prototype.submit = function() {
+              try { rewriteFormTarget(this, null); } catch (e) {}
+              return origFormSubmit.apply(this, arguments);
+          };
+      }
+      var origRequestSubmit = HTMLFormElement.prototype.requestSubmit;
+      if (typeof origRequestSubmit === 'function') {
+          HTMLFormElement.prototype.requestSubmit = function(submitter) {
+              try { rewriteFormTarget(this, submitter); } catch (e) {}
+              return origRequestSubmit.apply(this, arguments);
+          };
+      }
+  }
   var origBeacon = navigator.sendBeacon;
   if (origBeacon) {
     navigator.sendBeacon = function(url, data){
@@ -238,7 +330,6 @@
     return url;
   }
 
-  var origGetAttr = Element.prototype.getAttribute;
   Element.prototype.getAttribute = function(name) {
     var val = origGetAttr.call(this, name);
     if (typeof val === 'string' && shouldUnwrapAttr(name)) {
@@ -248,7 +339,6 @@
     return val;
   };
 
-  var origSet = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function(name, value){
     if (typeof value === 'string') {
       value = rewriteAttrValue(name, value);
@@ -256,7 +346,7 @@
         if (!/\ballow-scripts\b/i.test(value)) value = (value ? value + ' ' : '') + 'allow-scripts';
       }
     }
-    return origSet.call(this, name, value);
+    return origSetAttr.call(this, name, value);
   };
 
   if (RProxy.patchWindow) {
@@ -435,6 +525,8 @@
   ['HTMLAnchorElement', 'HTMLAreaElement'].forEach(function(cls){
       var proto = window[cls] && window[cls].prototype;
       if (!proto) return;
+      var origHrefDesc = Object.getOwnPropertyDescriptor(proto, 'href');
+      var origHrefGet = (origHrefDesc && typeof origHrefDesc.get === 'function') ? origHrefDesc.get : null;
       ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function(prop){
           var desc = Object.getOwnPropertyDescriptor(proto, prop);
           if (desc && desc.get) {
@@ -443,7 +535,9 @@
                   enumerable: true,
                   get: function() {
                       var val = desc.get.call(this);
-                      var c = RProxy.parseContext(this.href);
+                      var rawHref = origHrefGet ? origHrefGet.call(this) : this.href;
+                      if (!rawHref) return val;
+                      var c = RProxy.parseContext(rawHref);
                       if (c && c.base) return c.base[prop];
                       return val;
                   },
@@ -458,6 +552,8 @@
   patchProp(HTMLLinkElement && HTMLLinkElement.prototype, 'href', RProxy.rewriteUrl);
   patchProp(HTMLBaseElement && HTMLBaseElement.prototype, 'href', RProxy.rewriteUrl);
   patchProp(HTMLFormElement && HTMLFormElement.prototype, 'action', RProxy.rewriteUrl);
+  patchProp(HTMLButtonElement && HTMLButtonElement.prototype, 'formAction', RProxy.rewriteUrl);
+  patchProp(HTMLInputElement && HTMLInputElement.prototype, 'formAction', RProxy.rewriteUrl);
   patchProp(HTMLImageElement && HTMLImageElement.prototype, 'src', RProxy.rewriteUrl);
   patchProp(HTMLScriptElement && HTMLScriptElement.prototype, 'src', RProxy.rewriteUrl);
   patchProp(HTMLIFrameElement && HTMLIFrameElement.prototype, 'src', RProxy.rewriteUrl);
@@ -480,7 +576,10 @@
     var val = (typeof origGetAttr === 'function') ? origGetAttr.call(el, name) : el.getAttribute(name);
     if (!val) return;
     var rewritten = handler ? handler(val, ctx) : val;
-    if (rewritten !== val) el.setAttribute(name, rewritten);
+    if (rewritten !== val) {
+      if (typeof origSetAttr === 'function') origSetAttr.call(el, name, rewritten);
+      else el.setAttribute(name, rewritten);
+    }
   }
   function patchStyleEl(el){
     if (!el || el.tagName !== 'STYLE') return;
@@ -499,15 +598,20 @@
       patchAttr(el, 'src', RProxy.rewriteUrl);
     }
     if (el.tagName === 'FORM') patchAttr(el, 'action', RProxy.rewriteUrl);
+    if ((el.tagName === 'BUTTON' || el.tagName === 'INPUT') && el.hasAttribute && el.hasAttribute('formaction')) {
+      patchAttr(el, 'formaction', RProxy.rewriteUrl);
+    }
     if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') patchAttr(el, 'poster', RProxy.rewriteUrl);
     if (el.hasAttribute && el.hasAttribute('srcset')) patchAttr(el, 'srcset', RProxy.rewriteSrcset);
     if (el.hasAttribute && el.hasAttribute('style')) patchAttr(el, 'style', RProxy.rewriteCss);
     if (el.tagName === 'BASE') patchAttr(el, 'href', RProxy.rewriteUrl);
     if (el.tagName === 'STYLE') patchStyleEl(el);
     if (el.tagName === 'IFRAME' && el.hasAttribute && el.hasAttribute('sandbox')) {
-      var sb = el.getAttribute('sandbox') || '';
+      var sb = (typeof origGetAttr === 'function' ? origGetAttr.call(el, 'sandbox') : el.getAttribute('sandbox')) || '';
       if (!/\ballow-scripts\b/i.test(sb)) {
-        el.setAttribute('sandbox', (sb ? sb + ' ' : '') + 'allow-scripts');
+        var nextSb = (sb ? sb + ' ' : '') + 'allow-scripts';
+        if (typeof origSetAttr === 'function') origSetAttr.call(el, 'sandbox', nextSb);
+        else el.setAttribute('sandbox', nextSb);
       }
     }
   }
@@ -516,12 +620,12 @@
       m.addedNodes && m.addedNodes.forEach(function(n){
         patchNode(n);
         if (n.querySelectorAll) {
-          n.querySelectorAll('[href],[src],[action],[poster],[srcset],[ping],base[href]').forEach(patchNode);
+          n.querySelectorAll('[href],[src],[action],[formaction],[poster],[srcset],[ping],base[href]').forEach(patchNode);
           n.querySelectorAll('style').forEach(patchStyleEl);
         }
       });
     });
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
-  document.querySelectorAll('[href],[src],[action],[poster],[srcset],[ping],base[href],style').forEach(patchNode);
+  document.querySelectorAll('[href],[src],[action],[formaction],[poster],[srcset],[ping],base[href],style').forEach(patchNode);
 })();
