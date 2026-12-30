@@ -130,11 +130,17 @@ ssize_t MemRWer::Write(std::set<uint64_t>& writed_list) {
         return -1;
     }
     size_t len = 0;
-    auto& write_cb = _callback.lock()->write_data;
     while(!drained()){
+        auto cb = _callback.lock();
+        if(!cb){
+            LOGE("MemRWer <%d> %s callback expired, left: %zd\n", getFd(), dumpAddr(src).c_str(), wbuff.length());
+            delEvents(RW_EVENT::WRITE);
+            errno = EPIPE;
+            return -1;
+        }
         auto bb = wbuff.get();
         size_t blen = bb.len;
-        ssize_t ret = write_cb(std::move(bb));
+        ssize_t ret = cb->write_data(std::move(bb));
         if (blen) {
             LOGD(DRWER, "<MemRWer> <%d> %s write_cb %d wlen: %zd, len: %zd, ret: %zd\n",
                  getFd(), dumpAddr(src).c_str(), (int)bb.id, wbuff.length(), blen, ret);

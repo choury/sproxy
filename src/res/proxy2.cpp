@@ -78,7 +78,8 @@ void Proxy2::SendData(Buffer&& bb){
         && now - ping_time > 3000)
     {
         ping_time = now;
-        ping_check();
+        //异步触发PING，避免插在PushData单帧多次SendData之间破坏HTTP/2帧边界
+        ping_check_job = UpdateJob(std::move(ping_check_job), [this]{ping_check();}, 0);
     }
 #endif
     rwer->Send(std::move(bb));
@@ -105,16 +106,10 @@ void Proxy2::ResProc(uint32_t id, std::shared_ptr<HttpResHeader> header) {
 }
 
 
-void Proxy2::DataProc(Buffer&& bb) {
+void Proxy2::DataProc(Buffer&& bb, uint32_t pad_overhead) {
     HOOK_BPF(this, statusmap, bb);
-    if(bb.len == 0)
+    if(bb.len + pad_overhead == 0)
         return;
-    if ((int)bb.len > localwinsize) {
-        LOG("<proxy2> global window size error %zu/%d\n", bb.len, localwinsize);
-        ErrProc(HTTP2_ERR_FLOW_CONTROL_ERROR);
-        return;
-    }
-    localwinsize -= bb.len;
     if(statusmap.count(bb.id)){
         ReqStatus& status = statusmap[bb.id];
         if(status.flags & HTTP_RES_COMPLETED){
@@ -122,10 +117,16 @@ void Proxy2::DataProc(Buffer&& bb) {
             status.cleanJob = AddJob(([this, id = bb.id]{Clean(id, HTTP2_ERR_STREAM_CLOSED);}), 0, 0);
             return;
         }
-        if(bb.len > (size_t)status.localwinsize){
+        size_t win_len = bb.len + pad_overhead;
+        if(win_len > (size_t)status.localwinsize){
             LOG("[%" PRIu64 "]: <proxy2> (%" PRIu64") window size error %zu/%d\n",
-                    status.req->request_id, bb.id, bb.len, status.localwinsize);
+                    status.req->request_id, bb.id, win_len, status.localwinsize);
             status.cleanJob = AddJob(([this, id = bb.id]{Clean(id, HTTP2_ERR_FLOW_CONTROL_ERROR);}), 0, 0);
+            return;
+        }
+        status.localwinsize -= win_len;
+        if(bb.len == 0){
+            status.localwinsize += ExpandWindowSize(bb.id, pad_overhead);
             return;
         }
         if((status.flags & HTTP_RESPOENSED) == 0){
@@ -134,7 +135,6 @@ void Proxy2::DataProc(Buffer&& bb) {
             //but guest_vpn need it, so we fake one here.
             ResProc(bb.id, HttpResHeader::create(S200, sizeof(S200), status.req->request_id));
         }
-        status.localwinsize -= bb.len;
         int cap = status.rw->cap(bb.id);
         if ((status.buffer && status.buffer->length() > 0) || (cap < (int)bb.len)) {
             //把多余的数据放到buffer里
@@ -164,7 +164,9 @@ void Proxy2::EndProc(uint32_t id) {
     LOGD(DHTTP2, "<proxy2> [%d]: end of stream\n", id);
     if(statusmap.count(id)) {
         ReqStatus &status = statusmap[id];
-        assert((status.flags & HTTP_RES_COMPLETED) == 0);
+        if(status.cleanJob || (status.flags & HTTP_RES_COMPLETED)){
+            return;
+        }
         status.flags |= HTTP_RES_COMPLETED;
         if(status.buffer == nullptr || status.buffer->length() == 0){
             status.rw->Send(Buffer{nullptr, (uint64_t)id});

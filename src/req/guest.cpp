@@ -18,6 +18,9 @@ size_t Guest::ReadHE(Buffer&& bb){
     HOOK_BPF(this, statuslist, bb);
     LOGD(DHTTP, "<guest> (%s) read: len:%zu, refs: %zd\n", dumpAddr(rwer->getSrc()).c_str(), bb.len, bb.refs());
     if(bb.len == 0){
+        if(http_flag & HTTP_STOP_READ_F){
+            return 0;
+        }
         //EOF
         if(statuslist.empty()){
             //clearly close
@@ -44,7 +47,7 @@ size_t Guest::ReadHE(Buffer&& bb){
         return 0;
     }
     size_t len = bb.len;
-    while(bb.len > 0 && (this->*Http_Proc)(bb));
+    while(bb.len > 0 && !(http_flag & HTTP_STOP_READ_F) && (this->*Http_Proc)(bb));
     return len - bb.len;
 }
 
@@ -76,7 +79,7 @@ Guest::Guest(int fd, const sockaddr_storage* addr, SSL_CTX* ctx): Requester(null
             unsigned int len;
             srwer->get_alpn(&data, &len);
             LOGD(DHTTP, "<guest> %s connected: %.*s\n", dumpAddr(rwer->getSrc()).c_str(), len, (const char*)data);
-            if (data == nullptr || data[0] == 0) {
+            if (data == nullptr || len == 0) {
                 return;
             }
             assert(statuslist.empty());
@@ -123,7 +126,7 @@ Guest::Guest(std::shared_ptr<RWer> rwer): Requester(rwer){
             unsigned int len;
             srwer->get_alpn(&data, &len);
             LOGD(DHTTP, "<guest> %s connected: %.*s\n", dumpAddr(this->rwer->getSrc()).c_str(), len, (const char*)data);
-            if (data == nullptr || data[0] == 0) {
+            if (data == nullptr || len == 0) {
                 return;
             }
             if (len == 2 && strncasecmp((const char*)data, "h2", 2) == 0) {
@@ -194,7 +197,12 @@ bool Guest::ReqProc(uint64_t id, std::shared_ptr<HttpReqHeader> header) {
     } else {
         rw = std::make_shared<MemRWer>(getSrc(), getDst(), _cb);
     }
-    statuslist.emplace_back(ReqStatus{header, rw, _cb});
+    uint flags = 0;
+    if(header->has("Connection", "close")){
+        flags |= HTTP_CLOSE_CONN_F;
+        header->del("Connection");
+    }
+    statuslist.emplace_back(ReqStatus{header, rw, _cb, flags});
     if(statuslist.size() == 1){
         distribute(header, rw);
     } else {
@@ -212,16 +220,20 @@ void Guest::deqReq() {
         return;
     }
     ReqStatus& status = statuslist.front();
+    bool close_conn = (status.flags & HTTP_CLOSE_CONN_F) != 0;
     if((status.flags & HTTP_CLOSED_F) == 0) {
         status.rw->push_signal(CHANNEL_ABORT);
     }
     statuslist.pop_front();
+    if(close_conn){
+        return deleteLater(NOERROR);
+    }
     if(!statuslist.empty()){
         auto& status = statuslist.front();
         LOGD(DHTTP, "<guest> deqReq %" PRIu64 " %s\n",
              status.req->request_id, status.req->geturl().c_str());
         distribute(status.req, status.rw);
-    }else if(rwer->isEof()){
+    }else if(rwer->isEof() || (http_flag & HTTP_STOP_READ_F)){
         //不会再有新的请求了，可以直接关闭
         deleteLater(NOERROR);
     }
@@ -268,7 +280,12 @@ void Guest::EndProc(uint64_t) {
     }
     assert(status.req);
     LOGD(DHTTP, "<guest> EndProc %" PRIu64 "\n", status.req->request_id);
-    rwer->addEvents(RW_EVENT::READ);
+    if(status.flags & HTTP_CLOSE_CONN_F){
+        http_flag |= HTTP_STOP_READ_F;
+        rwer->delEvents(RW_EVENT::READ);
+    }else{
+        rwer->addEvents(RW_EVENT::READ);
+    }
     status.rw->push_data(nullptr);
     status.flags |= HTTP_REQ_COMPLETED;
     if(status.flags & HTTP_RES_COMPLETED){
@@ -315,12 +332,24 @@ std::shared_ptr<IMemRWerCallback> Guest::response(uint64_t id) {
             }
         } else if (res->has("Transfer-Encoding")) {
             status.flags |= HTTP_CHUNK_F;
-        }
-        if(res->no_end()) {
+        } else if (res->no_end()) {
             status.flags |= HTTP_NOEND_F;
+            if (res->status[0] != '1') {
+                status.flags |= HTTP_CLOSE_CONN_F;
+            }
         }
         if (opt.alt_svc) {
             res->set("Alt-Svc", opt.alt_svc);
+        }
+        if(res->isWebsocket && memcmp(res->status, "101", 3) == 0){
+            //成功的完成websocket升级
+            res->set("Connection", "Upgrade");
+        }else if(res->status[0] == '1'){
+            //nop
+        }else if(status.flags & (HTTP_CLOSE_CONN_F | HTTP_NOEND_F)){
+            res->set("Connection", "close");
+        }else{
+            res->set("Connection", "keep-alive");
         }
         Buffer buff{BUF_LEN, res->request_id};
         size_t hlen = PackHttpRes(res, buff.mutable_data(), BUF_LEN);
@@ -353,7 +382,9 @@ std::shared_ptr<IMemRWerCallback> Guest::response(uint64_t id) {
             return deleteLater(PROTOCOL_ERR);
         }
     })->onWrite([this, id](uint64_t) {
-        rwer->Unblock(id);
+        if(!(http_flag & HTTP_STOP_READ_F)){
+            rwer->Unblock(id);
+        }
     })->onCap([this, id] ()-> ssize_t {
         return rwer->cap(id);
     });
@@ -367,12 +398,20 @@ size_t Guest::Recv(Buffer&& bb) {
         status.req->tracker.emplace_back("eof", getmtime());
         status.flags |= HTTP_RES_COMPLETED;
         LOGD(DHTTP, "<guest> recv %" PRIu64 ": EOF/%zu\n", status.req->request_id, tx_bytes);
+        if(status.flags & HTTP_CHUNK_F){
+            rwer->Send({"0" CRLF CRLF, 5, bb.id});
+        }
+        if(status.flags & HTTP_CLOSE_CONN_F){
+            http_flag |= HTTP_STOP_READ_F;
+            rwer->delEvents(RW_EVENT::READ);
+            rwer->Send({nullptr, bb.id});
+            status.cleanJob = AddJob([this]{ deqReq(); }, 0, 0);
+            return 0;
+        }
         if(status.flags & HTTP_NOEND_F){
             assert(statuslist.size() == 1);
             //对于没有长度字段的响应，直接关闭连接来结束
             rwer->Send({nullptr, bb.id});
-        }else if(status.flags & HTTP_CHUNK_F){
-            rwer->Send({"0" CRLF CRLF, 5, bb.id});
         }
         //如果既不是没有长度的请求，也非chunked，则无需发送额外数据来标记结束
         if(status.flags & HTTP_REQ_COMPLETED) {
@@ -420,6 +459,7 @@ size_t Guest::Recv(Buffer&& bb) {
 }
 
 void Guest::deleteLater(uint32_t errcode) {
+    http_flag |= HTTP_STOP_READ_F;
     for(auto& status: statuslist){
         if((status.flags & HTTP_CLOSED_F) == 0){
             status.cb = nullptr;

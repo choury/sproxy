@@ -111,7 +111,7 @@ protected:
     virtual void SettingsProc(const Http2_header *header);
     virtual void PingProc(const Http2_header *header);
     virtual void GoawayProc(const Http2_header *header);
-    virtual void DataProc(Buffer&& bb) = 0;
+    virtual void DataProc(Buffer&& bb, uint32_t pad_overhead) = 0;
     virtual void RstProc(uint32_t id, uint32_t errcode);
     virtual void EndProc(uint32_t id);
     virtual void ErrProc(int errcode) = 0;

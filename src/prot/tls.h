@@ -46,7 +46,7 @@ extern "C" {
 #endif
 
 
-#define QUIC_GROUPS "P-256:X25519:P-384:P-521"
+#define QUIC_GROUPS "X25519:P-256:P-384:P-521"
 
 #ifdef USE_BORINGSSL
 #define SSL_CTX_set_ciphersuites SSL_CTX_set_cipher_list

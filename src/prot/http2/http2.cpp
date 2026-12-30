@@ -41,7 +41,9 @@ size_t Http2Base::DefaultProc(Buffer& bb) {
             ErrProc(HTTP2_ERR_PROTOCOL_ERROR);
             return 0;
         }
+        uint32_t frame_len = length;
         uint8_t padlen = 0;
+        uint32_t pad_overhead = 0;
         if (header->flags & HTTP2_PADDED_F) {
             if(length == 0){
                 //length-- 会回绕成 UINT32_MAX，使后续所有校验失效并触发 ~4GB 的 truncate
@@ -49,17 +51,26 @@ size_t Http2Base::DefaultProc(Buffer& bb) {
                 ErrProc(HTTP2_ERR_PROTOCOL_ERROR);
                 return 0;
             }
-            padlen = *(const char*)bb.data();
+            padlen = *(const uint8_t*)bb.data();
             length --;
             bb.reserve(1);
+            pad_overhead = 1u + padlen;
         }
         if(padlen > length){
             LOGE("ERROR padlen exceed length: %d/%d\n", padlen, length);
             ErrProc(HTTP2_ERR_PROTOCOL_ERROR);
             return 0;
         }
-        length-= padlen;
+        length -= padlen;
         auto flags = header->flags;
+        if(frame_len > 0){
+            if ((int)frame_len > localwinsize) {
+                LOGE("ERROR global window size error: %u/%d\n", frame_len, localwinsize);
+                ErrProc(HTTP2_ERR_FLOW_CONTROL_ERROR);
+                return 0;
+            }
+            localwinsize -= frame_len;
+        }
         if(pushed){
             LOGD(DHTTP2, "drop data frame on pushed stream: %" PRIu64", length:%d\n", bb.id, length);
             bb.reserve(length + padlen);
@@ -71,14 +82,17 @@ size_t Http2Base::DefaultProc(Buffer& bb) {
         //这里我们规定必须需要处理所有数据，因为我们的窗口大小是根据对端的cap进行设置的
         //不然，状态机会混乱，因为无法处理半个frame的情况
         //所以DataProc这个函数不需要一个返回值，我们也不考虑对端主动shrunk自己的cap的情况
-        if(bb.len == length) {
-            DataProc(std::move(bb));
+        if(padlen == 0 && bb.len == length) {
+            DataProc(std::move(bb), pad_overhead);
             bb.len = 0;
         }else {
             Buffer cbb = bb;
             cbb.truncate(length);
-            DataProc(std::move(cbb));
+            DataProc(std::move(cbb), pad_overhead);
             bb.reserve(length + padlen);
+        }
+        if (http2_flag & HTTP2_FLAG_ERROR) {
+            return 0;
         }
         if (flags & HTTP2_END_STREAM_F) {
             EndProc(bb.id);

@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <string.h>
 #include <inttypes.h>
+#include <time.h>
 
 
 using std::string;
@@ -521,6 +522,13 @@ std::multimap<std::string, std::string> HttpResHeader::Normalize() const {
     normalization.erase("transfer-encoding");
     normalization.erase("upgrade");
     normalization.erase("sec-websocket-accept");
+    //RFC 9110 §6.6.1: 1xx 响应不得带 Date 头，其余响应缺少 Date 时统一补齐
+    if (status_h2[0] != '1' && !has("Date")) {
+        char gmt[64];
+        time_t now = time(nullptr);
+        strftime(gmt, sizeof(gmt), "%a, %d %b %Y %H:%M:%S GMT", gmtime(&now));
+        normalization.emplace("date", gmt);
+    }
     return normalization;
 }
 

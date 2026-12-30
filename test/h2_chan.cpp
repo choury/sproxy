@@ -121,8 +121,8 @@ int H2Channel::pump(int timeout_ms) {
                 continue;
             }
             if(flags & HTTP2_PADDED_F) {
-                size_t padlen = (unsigned char)payload.back();
-                if(payload.size() < 1 || padlen + 1 > payload.size()) {
+                size_t padlen = payload.empty() ? 0 : (unsigned char)payload.front();
+                if(payload.empty() || padlen + 1 > payload.size()) {
                     fprintf(stderr, "[h2] read failed\n");
                     return -1;
                 }
@@ -223,7 +223,7 @@ H2Channel::H2Channel(std::unique_ptr<Channel> b, const std::string& authority)
         }
         //响应头：剥PADDED/PRIORITY，拼CONTINUATION，解出:status
         if(flags & HTTP2_PADDED_F) {
-            size_t padlen = payload.empty() ? 0 : (unsigned char)payload.back();
+            size_t padlen = payload.empty() ? 0 : (unsigned char)payload.front();
             if(payload.size() >= 1 && padlen + 1 <= payload.size()) {
                 payload = payload.substr(1, payload.size() - 1 - padlen);
             }

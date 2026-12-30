@@ -86,6 +86,9 @@ static CheckResult check_header(std::shared_ptr<const HttpReqHeader> req, const 
 
 void response(std::shared_ptr<MemRWer> rw, std::shared_ptr<HttpResHeader> res, std::string_view body){
     res->set("Content-Length", body.size());
+    if(!body.empty() && !res->has("Content-Type")) {
+        res->set("Content-Type", "text/plain; charset=utf-8");
+    }
     rw->SendHeader(res);
     if(!body.empty()) {
         rw->Send(Buffer{body.data(), body.size(), res->request_id});

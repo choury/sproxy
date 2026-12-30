@@ -17,8 +17,8 @@
 #include <inttypes.h>
 
 static const unsigned char alpn_protos_http12[] =
-    "\x08http/1.1" \
-    "\x02h2";
+    "\x02h2" \
+    "\x08http/1.1";
 
 __attribute__((unused)) static const unsigned char alpn_protos_http3[] =
     "\x02h3";

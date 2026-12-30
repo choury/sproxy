@@ -325,6 +325,9 @@ std::list<quic_packet_pn> QuicBase::send(OSSL_ENCRYPTION_LEVEL level,
         auto pos = pend_frames.begin();
         for(auto p = it; p != sent_packets.end(); p++) {
             for(auto& frame: p->frames) {
+                if(frame.type == QUIC_FRAME_PADDING) {
+                    continue;
+                }
                 pos = pend_frames.insert(pos, std::move(frame));
                 pos++;
             }

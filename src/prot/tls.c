@@ -465,8 +465,12 @@ static int select_alpn_cb(SSL *ssl,
             p += len;
         }
     }
-    LOGE("Can't select a protocol\n");
-    return SSL_TLSEXT_ERR_ALERT_FATAL;
+    if (priorities == h3_alpn) {
+        LOGE("Can't select a quic alpn protocol\n");
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    LOGD(DSSL, "alpn no match, fallback without alpn\n");
+    return SSL_TLSEXT_ERR_NOACK;
 }
 
 #ifndef USE_BORINGSSL
@@ -721,7 +725,6 @@ SSL_CTX* initssl(int quic, const char* host){
     SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION);
     SSL_CTX_set_options(ctx, SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION);
     SSL_CTX_set_options(ctx, SSL_OP_SINGLE_ECDH_USE);
-    SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
     SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
     SSL_CTX_set_mode(ctx, SSL_MODE_RELEASE_BUFFERS);
 

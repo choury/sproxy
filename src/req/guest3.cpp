@@ -79,7 +79,7 @@ void Guest3::connected() {
     const unsigned char *data;
     unsigned int len;
     qrwer->getAlpn(&data, &len);
-    if(data == nullptr || data[0] == 0) {
+    if(data == nullptr || len == 0) {
         LOGE("(%s) no protocol found\n", dumpAddr(rwer->getSrc()).c_str());
         return Server::deleteLater(PROTOCOL_ERR);
     }

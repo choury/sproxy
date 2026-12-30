@@ -160,16 +160,10 @@ void Guest2::ReqProc(uint32_t id, std::shared_ptr<HttpReqHeader> header) {
     distribute(status.req, status.rw);
 }
 
-void Guest2::DataProc(Buffer&& bb) {
+void Guest2::DataProc(Buffer&& bb, uint32_t pad_overhead) {
     HOOK_BPF(this, statusmap, bb);
-    if(bb.len == 0)
+    if(bb.len + pad_overhead == 0)
         return;
-    if ((int)bb.len > localwinsize) {
-        LOG("<guest2> global window size error %zu/%d\n", bb.len, localwinsize);
-        ErrProc(HTTP2_ERR_FLOW_CONTROL_ERROR);
-        return;
-    }
-    localwinsize -= bb.len;
     if(statusmap.count(bb.id)){
         ReqStatus& status = statusmap[bb.id];
         if(status.flags & HTTP_REQ_COMPLETED){
@@ -177,13 +171,18 @@ void Guest2::DataProc(Buffer&& bb) {
             status.cleanJob = AddJob(([this, id = bb.id]{Clean(id, HTTP2_ERR_STREAM_CLOSED);}), 0, 0);
             return;
         }
-        if(bb.len > (size_t)status.localwinsize){
+        size_t win_len = bb.len + pad_overhead;
+        if(win_len > (size_t)status.localwinsize){
             LOG("[%" PRIu64 "]: <guest2> (%" PRIu64") window size error %zu/%d\n",
-                status.req->request_id, bb.id, bb.len, status.localwinsize);
+                status.req->request_id, bb.id, win_len, status.localwinsize);
             status.cleanJob = AddJob(([this, id = bb.id]{Clean(id, HTTP2_ERR_FLOW_CONTROL_ERROR);}), 0, 0);
             return;
         }
-        status.localwinsize -= bb.len;
+        status.localwinsize -= win_len;
+        if(bb.len == 0){
+            status.localwinsize += ExpandWindowSize(bb.id, pad_overhead);
+            return;
+        }
         if(status.expect_len >= 0){
             //RFC 9113 §8.1.1:DATA总长超出content-length即malformed，超发字节绝不转发(防走私)
             if(status.recv_len + bb.len > (uint64_t)status.expect_len){
@@ -226,6 +225,9 @@ void Guest2::EndProc(uint32_t id) {
         return;
     }
     ReqStatus& status = statusmap[id];
+    if(status.cleanJob || (status.flags & HTTP_REQ_COMPLETED)){
+        return;
+    }
     if(status.expect_len >= 0 && status.recv_len != (uint64_t)status.expect_len){
         //RFC 9113 §8.1.1:END_STREAM时DATA总长不等于content-length即malformed，流错误
         LOGE("[%" PRIu64 "]: <guest2> body less than content-length: %" PRIu64 "/%" PRId64 "\n",

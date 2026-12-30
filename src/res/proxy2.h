@@ -25,9 +25,8 @@ class Proxy2:public Responser, public Http2Requster {
 #ifdef __ANDROID__
     uint32_t receive_time;
     uint32_t ping_time;
-#else
-    Job ping_check_job = nullptr;
 #endif
+    Job ping_check_job = nullptr;
     Job connection_lost_job = nullptr;
     Job idle_timeout = nullptr;
     double last_ping_rtt = 0.0;  // 最近一次 ping 的延迟（毫秒）
@@ -41,7 +40,7 @@ protected:
     virtual void GoawayProc(const Http2_header * header) override;
     virtual void ResProc(uint32_t id, std::shared_ptr<HttpResHeader> res)override;
     virtual void SendData(Buffer&& bb)override;
-    virtual void DataProc(Buffer&& bb)override;
+    virtual void DataProc(Buffer&& bb, uint32_t pad_overhead)override;
     virtual void EndProc(uint32_t id) override;
     virtual void RstProc(uint32_t id, uint32_t errcode)override;
     virtual void ErrProc(int errcode)override;

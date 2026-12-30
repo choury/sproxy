@@ -47,11 +47,8 @@ void Doh::DnsCB(std::shared_ptr<void> id_, const char *buff, size_t size) {
     if(status.send_time > 0) {
         _doh->last_rtt = (getutime() - status.send_time) / 1000.0; // 转换为毫秒
     }
-    char gmt[100]; time_t now = time(nullptr);
-    strftime(gmt, sizeof(gmt), "%a, %d %b %Y %H:%M:%S GMT", gmtime(&now));
     auto res = HttpResHeader::create(S200, sizeof(S200), id);
-    res->set("Content-Type", "application/dns-message")
-       ->set("Date", gmt);
+    res->set("Content-Type", "application/dns-message");
     //HTTPS RR(type 65)应答：剥离ech参数迫使客户端回退明文SNI，条件见shouldStripEch
     char domain[DOMAINLIMIT];
     uint16_t qtype = 0;

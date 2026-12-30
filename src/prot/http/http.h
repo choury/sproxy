@@ -11,8 +11,7 @@ protected:
 #define HTTP_IGNORE_BODY_F          1u
 #define HTTP_STATUS_1XX            (1u<<1u)
 #define HTTP_CHUNK_END_F           (1u<<2u)
-//#define HTTP_READ_CLOSE_F          (1u<<3u) //read from remote has been closed (<- guest <- host <-)
-//#define HTTP_WRITE_CLOSE_F         (1u<<4u) //write to remote has been closed  (-> guest -> host ->)
+#define HTTP_STOP_READ_F           (1u<<3u)
     uint32_t http_flag = 0;
     virtual bool HeaderProc(Buffer& bb) = 0;
     bool ChunkLProc(Buffer& bb);

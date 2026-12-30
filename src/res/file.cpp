@@ -355,7 +355,7 @@ void File::getfile(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer> 
             return response(rw, sheader, "[[Authorization needed]]\n");
         }
         return (new Status())->request(req, rw);
-    }else if (filename == "dns-query"){
+    }else if (filename == "dns-query" && (authorized || !opt.mimic)){
         if(!authorized) {
             return response(rw, sheader, "[[Authorization needed]]\n");
         }
