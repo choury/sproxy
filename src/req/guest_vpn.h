@@ -30,7 +30,7 @@ class Guest_vpn: public Requester {
     void ReqProc(uint64_t id, std::shared_ptr<const Ip> pac);
     void Clean(uint64_t id);
 
-    size_t Recv(Buffer&& bb);
+    ssize_t Recv(Buffer&& bb);
     virtual std::shared_ptr<IMemRWerCallback> response(uint64_t id) override;
 public:
     explicit Guest_vpn(int fd, bool enable_offload, bool is_tap = false);

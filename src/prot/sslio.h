@@ -13,6 +13,8 @@ class SslRWerBase {
 protected:
     SslStats sslStats = SslStats::Idel;
     SSL *ssl = nullptr;
+    Block wb;
+    uint64_t wb_id = 0;
     BIO* in_bio = BIO_new(BIO_s_mem());
     BIO* out_bio = BIO_new(BIO_s_mem());
     std::string server;
@@ -21,6 +23,7 @@ protected:
     bool isEof();
     int sink_in_bio(uint64_t id);
     void sink_out_bio(uint64_t id);
+    int flush_wb();
     void do_handshake();
 
     virtual void write(Buffer&& bb) = 0;
@@ -69,7 +72,7 @@ protected:
         return SSL_pending(ssl) + BIO_ctrl_pending(in_bio) + StreamRWer::rlength(id);
     }
     virtual ssize_t cap(uint64_t id) override {
-        ssize_t cap = StreamRWer::cap(id) - (ssize_t)BIO_ctrl_pending(out_bio);
+        ssize_t cap = StreamRWer::cap(id) - (ssize_t)BIO_ctrl_pending(out_bio) - (ssize_t)wb.tell();
         return cap > 0 ? cap : 0;
     }
     virtual void waitconnectHE(RW_EVENT events) override;
@@ -82,6 +85,12 @@ protected:
         }
         while(sink_in_bio(id));
         StreamRWer::ConsumeRData(id);
+    }
+    virtual ssize_t Write(std::set<uint64_t>& writed_list) override {
+        if(flush_wb() < 0) {
+            return -1;
+        }
+        return StreamRWer::Write(writed_list);
     }
 public:
     SslRWer(SSL_CTX* ctx, int fd, const sockaddr_storage* peer, std::shared_ptr<IRWerCallback> cb):
@@ -96,7 +105,7 @@ public:
 
     virtual bool drained() override {
         sink_out_bio(0);
-        return wbuff.empty() && BIO_ctrl_pending(out_bio) == 0;
+        return wbuff.empty() && BIO_ctrl_pending(out_bio) == 0 && wb.tell() == 0;
     }
 
     virtual bool isTls() override {
@@ -124,7 +133,7 @@ protected:
         return wbuff.cap();
     }
     virtual ssize_t cap(uint64_t id) override {
-        ssize_t cap = MemRWer::cap(id) - (ssize_t)BIO_ctrl_pending(out_bio);
+        ssize_t cap = MemRWer::cap(id) - (ssize_t)BIO_ctrl_pending(out_bio) - (ssize_t)wb.tell();
         return cap > 0 ? cap : 0;
     }
     virtual void write(Buffer&& bb) override;
@@ -146,6 +155,12 @@ protected:
             delEvents(RW_EVENT::READ);
         }
     }
+    virtual ssize_t Write(std::set<uint64_t>& writed_list) override {
+        if(flush_wb() < 0) {
+            return -1;
+        }
+        return MemRWer::Write(writed_list);
+    }
 public:
     SslMer(SSL_CTX* ctx, const Addr& src, const Addr& dst,
         std::shared_ptr<IMemRWerCallback> _cb):
@@ -155,7 +170,7 @@ public:
     }
     virtual bool drained() override {
         sink_out_bio(0);
-        return wbuff.empty() && BIO_ctrl_pending(out_bio) == 0;
+        return wbuff.empty() && BIO_ctrl_pending(out_bio) == 0 && wb.tell() == 0;
     }
     virtual void push_data(Buffer&& bb) override;
     void Send(Buffer&& bb) override;

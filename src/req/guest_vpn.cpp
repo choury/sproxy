@@ -241,7 +241,7 @@ std::shared_ptr<IMemRWerCallback> Guest_vpn::response(uint64_t id) {
             LOGE("unknown response\n");
         }
         status.cleanJob = AddJob(([this, id]{Clean(id);}), 0, 0);
-    })->onData([this, id](Buffer&& bb) -> size_t{
+    })->onData([this, id](Buffer&& bb) -> ssize_t{
         bb.id = id;
         return Recv(std::move(bb));
     })->onWrite([this, id](uint64_t) {
@@ -268,7 +268,7 @@ std::shared_ptr<IMemRWerCallback> Guest_vpn::response(uint64_t id) {
     });
 }
 
-size_t Guest_vpn::Recv(Buffer&& bb) {
+ssize_t Guest_vpn::Recv(Buffer&& bb) {
     HOOK_BPF(this, statusmap, bb);
     if(statusmap.count(bb.id) == 0) {
         errno = EPIPE;
@@ -289,7 +289,7 @@ size_t Guest_vpn::Recv(Buffer&& bb) {
     int cap = rwer->cap(bb.id);
     if(cap <= 0) {
         errno = EAGAIN;
-        return -1;
+        return 0;
     }
     LOGD(DVPN, "<guest_vpn> [%" PRIu64"] recv data: %zu, refs: %zd, cap: %d\n",
             bb.id, bb.len, bb.refs(), cap);

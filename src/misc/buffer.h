@@ -87,6 +87,9 @@ public:
         off += len;
         return (char*)base.get() + off;
     }
+    [[nodiscard]] void* head() const{
+        return base.get();
+    }
     [[nodiscard]] void* data() const{
         return (char*)base.get() + off;
     }

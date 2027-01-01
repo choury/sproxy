@@ -16,9 +16,11 @@
 extern std::string getExternalFilesDir();
 #endif
 
+#define TLS_BUF_LEN 16368
+
 static SSL_CTX* client_ctx = nullptr;
 
-SslRWerBase::SslRWerBase(SSL_CTX *ctx) {
+SslRWerBase::SslRWerBase(SSL_CTX *ctx): wb(TLS_BUF_LEN, 0) {
     sslStats = SslStats::SslAccepting;
     ssl = SSL_new(ctx);
     SSL_set_accept_state(ssl);
@@ -28,7 +30,7 @@ SslRWerBase::SslRWerBase(SSL_CTX *ctx) {
     SSL_set_bio(ssl, in_bio, out_bio);
 }
 
-SslRWerBase::SslRWerBase(const char *hostname) {
+SslRWerBase::SslRWerBase(const char *hostname): wb(TLS_BUF_LEN, 0) {
     sslStats = SslStats::SslConnecting;
     if(client_ctx == nullptr) {
         client_ctx = SSL_CTX_new(SSLv23_client_method());
@@ -156,27 +158,57 @@ void SslRWerBase::handleData(const void* data, size_t len) {
     }
 }
 
+int SslRWerBase::flush_wb() {
+    if (wb.tell() == 0) {
+        return 0;
+    }
+    if (sslStats == SslStats::SslError) {
+        errno = EIO;
+        return -1;
+    }
+    ERR_clear_error();
+    ssize_t ret = ssl_get_error(ssl, SSL_write(ssl, wb.head(), wb.tell()));
+    LOGD(DSSL, "(%s) SSL_write %d/%zd bytes\n", server.c_str(), (int)ret, (ssize_t)wb.tell());
+    HOOK_BPF(this, wb, ret);
+    if (ret > 0) {
+        assert(ret == wb.tell());
+        wb.reserve(-ret);
+        sink_out_bio(wb_id == UINT64_MAX ? 0 : wb_id);
+        wb_id = 0;
+        return 0;
+    }
+    sslStats = SslStats::SslError;
+    onError(SSL_SHAKEHAND_ERR, errno);
+    return -1;
+}
+
 void SslRWerBase::sendData(Buffer&& bb) {
     HOOK_BPF(this, bb);
-    if(bb.len == 0) {
+    if (bb.len == 0) {
         LOGD(DSSL, "(%s) SSL_shutdown\n", server.c_str());
+        if (flush_wb() < 0) {
+            return;
+        }
         SSL_shutdown(ssl);
-    }else {
-        ERR_clear_error();
-        while(bb.len > 0) {
-            ssize_t ret = ssl_get_error(ssl, SSL_write(ssl, bb.data(), bb.len));
-            LOGD(DSSL, "(%s) SSL_write %d/%zd bytes\n", server.c_str(), (int)ret, bb.len);
-            HOOK_BPF(this, bb, ret);
-            if(ret > 0) {
-                bb.reserve(ret);
-                continue;
+        sink_out_bio(bb.id);
+        return;
+    }
+    while (bb.len > 0) {
+        size_t to_write = std::min(bb.len, (size_t)TLS_BUF_LEN - wb.tell());
+        if(to_write > 0) {
+            memcpy(wb.data(), bb.data(), to_write);
+            wb.reserve(to_write);
+            if(wb_id == 0) {
+                wb_id = bb.id;
+            }else if(wb_id != bb.id && bb.id != 0) {
+                wb_id = UINT64_MAX;
             }
-            sslStats = SslStats::SslError;
-            onError(SSL_SHAKEHAND_ERR, errno);
+            bb.reserve(to_write);
+        }
+        if (wb.tell() == TLS_BUF_LEN && flush_wb() < 0) {
             return;
         }
     }
-    sink_out_bio(bb.id);
 }
 
 void SslRWerBase::do_handshake() {
@@ -248,8 +280,8 @@ void SslRWerBase::set_server_name(const std::string& arg) {
 }
 
 void SslRWerBase::dump(Dumper dp, void *param) {
-    dp(param, "Ssl (%s): rbio: %zu, wbio: %zu, sslStats: %d (%s)\n",
-       server.c_str(), SSL_pending(ssl) + BIO_ctrl_pending(in_bio), BIO_ctrl_pending(out_bio),
+    dp(param, "Ssl (%s): rbio: %zu, wb: %zu, wbio: %zu, sslStats: %d (%s)\n",
+       server.c_str(), SSL_pending(ssl) + BIO_ctrl_pending(in_bio), (size_t)wb.tell(), BIO_ctrl_pending(out_bio),
        (int)sslStats, SSL_state_string_long(ssl));
 }
 
@@ -383,6 +415,9 @@ void SslRWer::Send(Buffer&& bb) {
         return;
     }
     sendData(std::move(bb));
+    if (wb.tell() > 0 && sslStats != SslStats::SslError) {
+        addEvents(RW_EVENT::WRITE);
+    }
 }
 
 void SslMer::Send(Buffer&& bb) {
@@ -391,6 +426,9 @@ void SslMer::Send(Buffer&& bb) {
         return;
     }
     sendData(std::move(bb));
+    if (wb.tell() > 0 && sslStats != SslStats::SslError) {
+        addEvents(RW_EVENT::WRITE);
+    } 
 }
 
 

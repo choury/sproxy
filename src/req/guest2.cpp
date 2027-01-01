@@ -419,6 +419,7 @@ void Guest2::deleteLater(uint32_t errcode){
         Goaway(recvid, errcode & ERROR_MASK);
     }
     for(auto& i: statusmap){
+        i.second.cb = nullptr;
         if((i.second.flags & HTTP_CLOSED_F) == 0) {
             i.second.rw->push_signal(CHANNEL_ABORT);
         }

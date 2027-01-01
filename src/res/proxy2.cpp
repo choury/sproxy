@@ -44,6 +44,14 @@ Proxy2::Proxy2(std::shared_ptr<RWer> rwer) {
     cb = IRWerCallback::create()->onError([this](int ret, int code){
         Error(ret, code);}
     )->onWrite([this](uint64_t id){
+        if(id == 0){
+            for(auto& i : statusmap){
+                if(wantmore(i.second)){
+                    i.second.rw->Unblock(i.first);
+                }
+            }
+            return;
+        }
         if(statusmap.count(id) == 0){
             return;
         }
@@ -308,10 +316,11 @@ void Proxy2::request(std::shared_ptr<HttpReqHeader> req, std::shared_ptr<MemRWer
             return 0;
         }
         LOGD(DHTTP2, "<proxy2> recv data [%d]: %zu/%d\n", (int)bb.id, bb.len, status.remotewinsize);
-        if(status.remotewinsize <= 0 || remotewinsize <= 0) {
+        ssize_t netcap = rwer->cap(bb.id);
+        if(status.remotewinsize <= 0 || remotewinsize <= 0 || netcap <= 0) {
             return 0;
         }
-        auto len = std::min({bb.len, (size_t)status.remotewinsize, (size_t)remotewinsize});
+        auto len = std::min({bb.len, (size_t)status.remotewinsize, (size_t)remotewinsize, (size_t)netcap});
         bb.truncate(len);
         status.remotewinsize -= len;
         remotewinsize -= len;

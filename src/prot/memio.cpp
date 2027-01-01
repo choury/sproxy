@@ -61,6 +61,7 @@ void MemRWer::push_signal(Signal s) {
     LOGD(DRWER, "<MemRWer> <%d> %s push_signal: %d, cb: %ld\n",
          getFd(), dumpAddr(src).c_str(), (int)s, callback.use_count());
     if (flags & RWER_CLOSING){
+        addEvents(RW_EVENT::READ);
         return;
     }
     ConsumeRData(0);
@@ -161,21 +162,23 @@ ssize_t MemRWer::Write(std::set<uint64_t>& writed_list) {
 }
 
 void MemRWer::closeHE(RW_EVENT) {
-    if((flags & RWER_SHUTDOWN) == 0 && (stats == RWerStats::ReadEOF || stats == RWerStats::Connected)){
-        flags |= RWER_SHUTDOWN;
-        wbuff.put({nullptr});
-    }
+    delEvents(RW_EVENT::READ);
     std::set<uint64_t> writed_list;
     ssize_t ret = Write(writed_list);
-    if (drained() || (ret <= 0 && errno != EAGAIN && errno != ENOBUFS)) {
-        handleEvent = (void(Ep::*)(RW_EVENT))&MemRWer::IdleHE;
-        setEvents(RW_EVENT::NONE);
-        if(auto cb = _callback.lock(); cb) {
-            cb->write_signal(CHANNEL_ABORT);
+    if(ret >= 0 && !drained()) {
+        return;
+    }
+    handleEvent = (void(Ep::*)(RW_EVENT))&MemRWer::IdleHE;
+    setEvents(RW_EVENT::NONE);
+    if(auto cb = _callback.lock(); cb) {
+        if(drained() && (flags & RWER_SHUTDOWN) == 0 && stats != RWerStats::Error) {
+            flags |= RWER_SHUTDOWN;
+            cb->write_data(nullptr);
         }
-        if(auto cb = callback.lock(); cb) {
-            cb->closeCB();
-        }
+        cb->write_signal(CHANNEL_ABORT);
+    }
+    if(auto cb = callback.lock(); cb) {
+        cb->closeCB();
     }
 }
 
